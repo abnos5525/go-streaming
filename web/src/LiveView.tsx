@@ -53,7 +53,12 @@ export function LiveView({
 
     let closed = false;
     let pc: RTCPeerConnection | null = null;
+    let retryMs = 400;
     const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+    const wake = window.setInterval(() => {
+      if (closed || !video.paused) return;
+      arm();
+    }, 2000);
     void (async () => {
       while (!closed) {
         if (!(await webrtcReady(origin, id, () => closed))) return;
@@ -61,9 +66,11 @@ export function LiveView({
         const viewers = await fetch(`${origin}/webrtc/${id}/viewers`, { method: "POST" });
         if (closed) return;
         if (!viewers.ok) {
-          await sleep(400);
+          await sleep(retryMs);
+          retryMs = Math.min(2000, retryMs + 200);
           continue;
         }
+        retryMs = 400;
         const slot = (await viewers.json()) as Slot;
         pc = new RTCPeerConnection({ iceServers: loopbackIce() });
         pc.addTransceiver("video", { direction: "recvonly" });
@@ -73,8 +80,8 @@ export function LiveView({
         pc.ontrack = (event) => {
           const receiver = event.receiver as RTCRtpReceiver & { playoutDelayHint?: number };
           const ff = firefoxUA();
-          const jt = ff ? 60 : 80;
-          const pd = ff ? 0.05 : 0.08;
+          const jt = ff ? 80 : 100;
+          const pd = ff ? 0.1 : 0.12;
           try {
             receiver.jitterBufferTarget = jt;
             receiver.playoutDelayHint = pd;
@@ -112,18 +119,20 @@ export function LiveView({
           try {
             await watchRtcPlayback(pc, video, () => closed);
           } catch {
-            resetRtcMedia(video, pc);
+            resetRtcMedia(video, pc, false);
             pc = null;
           }
         } catch {
-          resetRtcMedia(video, pc);
+          resetRtcMedia(video, pc, false);
           pc = null;
-          await sleep(250);
+          await sleep(retryMs);
+          retryMs = Math.min(2000, retryMs + 200);
         }
       }
     })();
     return () => {
       closed = true;
+      window.clearInterval(wake);
       pc?.close();
     };
   }, [id, mediaURL, origin, outputType, baselineWebRTC]);
@@ -180,11 +189,14 @@ function isLoopbackOrigin() {
 }
 
 function loopbackIce(): RTCIceServer[] {
+  if (isLoopbackOrigin()) {
+    return [{ urls: "stun:stun.services.mozilla.com:3478" }];
+  }
   return [];
 }
 
 function waitForICE(pc: RTCPeerConnection) {
-  const cap = isLoopbackOrigin() ? 400 : 800;
+  const cap = firefoxUA() && isLoopbackOrigin() ? 5000 : 800;
   return Promise.race([
     new Promise<void>((resolve) => {
       if (pc.iceGatheringState === "complete") return resolve();

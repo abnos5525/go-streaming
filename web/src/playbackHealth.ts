@@ -47,7 +47,7 @@ export function resumeHlsPane(video: HTMLVideoElement) {
 export type ICEGuard = { dispose: () => void };
 
 /** Treat long ICE disconnected like failed — common with VPN. */
-export function watchIceFlap(pc: RTCPeerConnection, onFlap: () => void, disconnectedMs = 1200): ICEGuard {
+export function watchIceFlap(pc: RTCPeerConnection, onFlap: () => void, disconnectedMs = 2500): ICEGuard {
   let discAt = 0;
   const bump = () => {
     if (pc.iceConnectionState === "disconnected") {
@@ -70,8 +70,8 @@ export function watchIceFlap(pc: RTCPeerConnection, onFlap: () => void, disconne
   };
 }
 
-export function resetRtcMedia(video: HTMLVideoElement, pc: RTCPeerConnection | null) {
-  video.srcObject = null;
+export function resetRtcMedia(video: HTMLVideoElement, pc: RTCPeerConnection | null, clearPicture = true) {
+  if (clearPicture) video.srcObject = null;
   try {
     pc?.close();
   } catch {
@@ -89,7 +89,7 @@ function inboundVideoBytes(stats: RTCStatsReport): number {
   return bytes;
 }
 
-/** Stay live while bytes flow; ICE can look connected during VPN RTP stall. */
+/** Match embedded /play rtcPage stall thresholds (bytes + clock, not LL-HLS). */
 export function watchRtcPlayback(pc: RTCPeerConnection, video: HTMLVideoElement, closed: () => boolean): Promise<void> {
   return new Promise((_live, reject) => {
     let lastBytes = 0;
@@ -109,29 +109,29 @@ export function watchRtcPlayback(pc: RTCPeerConnection, video: HTMLVideoElement,
     const ice = watchIceFlap(pc, () => fail("lost"));
     const black = window.setTimeout(() => {
       if (video.videoWidth === 0) fail("no video");
-    }, 12000);
+    }, 15000);
     const statsTimer = window.setInterval(() => {
       if (closed() || video.videoWidth === 0) return;
       void pc.getStats().then((stats) => {
         if (closed()) return;
         const bytes = inboundVideoBytes(stats);
         if (bytes <= lastBytes) {
-          if (++byteStall >= 6) fail("stall");
+          if (++byteStall >= 3) fail("stall");
         } else {
           byteStall = 0;
           lastBytes = bytes;
         }
       });
-    }, 500);
+    }, 350);
     const ctTimer = window.setInterval(() => {
       if (closed() || video.videoWidth === 0) return;
       if (video.currentTime === lastT) {
-        if (++ctStall >= 10) fail("frozen");
+        if (++ctStall >= 4) fail("frozen");
       } else {
         ctStall = 0;
       }
       lastT = video.currentTime;
-    }, 500);
+    }, 400);
     const onResize = () => {
       if (video.videoWidth > 0) {
         window.clearTimeout(black);

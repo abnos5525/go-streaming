@@ -1,4 +1,5 @@
-# Build web + Go, then run API/docs on :8085. Optional mock PTZ:  .\scripts\dev.ps1 -Ptz
+# Build web + Go, then run API/docs on :8085. CMD (no execution policy):  scripts\dev.cmd [-ptz]
+# PowerShell:  .\scripts\dev.ps1 -Ptz
 param([switch]$Ptz)
 
 $ErrorActionPreference = "Stop"

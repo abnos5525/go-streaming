@@ -29,7 +29,7 @@ type Out struct {
 	needKey    atomic.Bool // send-queue gap: skip until next IDR (Chrome freeze)
 }
 
-const outQ = 256 // one 720p IDR is more than 64 RTP packets; a short queue drops the keyframe
+const outQ = 512 // 720p IDR can exceed 256 RTP packets; dropping mid-IDR freezes Chrome until next key
 
 // Track is the local RTP track to AddTrack on the peer connection.
 func (o *Out) Track() *pion.TrackLocalStaticRTP { return o.track }
@@ -297,7 +297,7 @@ func flushRTP(jobs []rtpJob) {
 }
 
 func (h *Hub) cacheIDR(pkt *rtp.Packet) bool {
-	if !h.idrOpen || len(h.idr) >= 256 {
+	if !h.idrOpen || len(h.idr) >= 512 {
 		return false
 	}
 	h.idr = append(h.idr, cloneRTP(pkt))

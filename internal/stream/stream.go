@@ -605,6 +605,11 @@ func (s *session) shareRemux(my int, in string) {
 				continue
 			}
 		}
+		mu.Lock()
+		if s.gen == my {
+			s.remuxRTC = dual || rtcOnly
+		}
+		mu.Unlock()
 		if dual {
 			rconn, rport, err = bindRTCPort(s.id)
 			if err != nil {
@@ -626,11 +631,6 @@ func (s *session) shareRemux(my int, in string) {
 		} else {
 			go s.pumpLL(my, hconn)
 		}
-		mu.Lock()
-		if s.gen == my {
-			s.remuxRTC = dual || rtcOnly
-		}
-		mu.Unlock()
 		switch {
 		case dual:
 			s.runFF(my, 0, gstRTPCmd(in, hport, rport))
