@@ -24,8 +24,11 @@ func TestPlayerPagesAreSingleLane(t *testing.T) {
 	if !strings.Contains(hls, "recoverMediaError") || !strings.Contains(hls, "startLoad") {
 		t.Fatal("LL-HLS must recover Chrome MSE stalls without a full refresh")
 	}
-	if strings.Contains(hls, "maxBufferLength") || strings.Contains(hls, "maxLiveSyncPlaybackRate") {
-		t.Fatal("LL-HLS must not shrink the MSE buffer or chase live edge")
+	if strings.Contains(hls, "maxLiveSyncPlaybackRate") || strings.Contains(hls, "liveSyncDurationCount") {
+		t.Fatal("LL-HLS must not chase live edge with playback-rate or sync-count hacks")
+	}
+	if !strings.Contains(hls, "liveSyncDuration") || !strings.Contains(hls, "liveMaxLatencyDuration") {
+		t.Fatal("LL-HLS must cap live edge latency")
 	}
 	rtc := watchPage(id, 7)
 	if strings.Count(rtc, "<video") != 1 || strings.Contains(rtc, "hls.js") || strings.Contains(rtc, "index.m3u8") {

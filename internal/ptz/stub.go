@@ -2,7 +2,6 @@ package ptz
 
 import (
 	"log"
-	"math"
 	"sync"
 )
 
@@ -21,27 +20,6 @@ func setZooming(dev string, on bool) {
 func swapZoomingOff(dev string) bool {
 	_, ok := lastZooming.LoadAndDelete(dev)
 	return ok
-}
-
-func callRPCs(streamID string, in moveMsg) {
-	dev := in.DeviceID
-	if dev == "" {
-		dev = streamID
-	}
-	switch {
-	case math.Abs(in.Zoom) >= rpcEps && math.Abs(in.X) < rpcEps && math.Abs(in.Y) < rpcEps:
-		setZooming(dev, true)
-		stubCameraZoom(dev, float32(in.Zoom))
-	case math.Abs(in.X) < rpcEps && math.Abs(in.Y) < rpcEps && math.Abs(in.Zoom) < rpcEps:
-		if swapZoomingOff(dev) {
-			stubCameraStopZoom(dev)
-		} else {
-			stubStop(dev, true, false)
-		}
-	default:
-		setZooming(dev, false)
-		stubContinuousMove(dev, float32(in.X), float32(in.Y))
-	}
 }
 
 func stubContinuousMove(deviceID string, pan, tilt float32) {

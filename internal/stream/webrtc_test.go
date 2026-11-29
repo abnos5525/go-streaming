@@ -18,11 +18,24 @@ func TestGSTRTPCmd(t *testing.T) {
 	if strings.Contains(s, "x264enc") || strings.Contains(s, "openh264enc") || strings.Contains(s, "hlssink") {
 		t.Fatalf("rtp fallback must stay copy RTP only: %s", s)
 	}
+	rtsp := strings.Join(gstSrc("rtsp://x/1"), " ")
+	for _, want := range []string{"protocols=tcp", "buffer-mode=none", "tcp-timeout="} {
+		if !strings.Contains(rtsp, want) {
+			t.Fatalf("rtsp ingest missing %q: %s", want, rtsp)
+		}
+	}
 	dual := strings.Join(gstRTPCmd("in", 11111, 22222).Args, " ")
-	for _, want := range []string{"tee", "openh264enc", "videoscale", "width=1280,height=720", "port=22222"} {
+	for _, want := range []string{"tee", "leaky=downstream", "openh264enc", "videoscale", "width=1280,height=720", "port=22222"} {
 		if !strings.Contains(dual, want) {
 			t.Fatalf("dual ingest missing %q: %s", want, dual)
 		}
+	}
+	ptz := strings.Join(gstRTPCmd("rtsp://admin:admin@127.0.0.1:8554/stream", 11111, 22222).Args, " ")
+	if strings.Contains(ptz, "openh264enc") || strings.Contains(ptz, "x264enc") {
+		t.Fatalf("mock ptz must copy baseline H264 only: %s", ptz)
+	}
+	if !strings.Contains(ptz, "user-id=admin") || !strings.Contains(ptz, "user-pw=admin") {
+		t.Fatalf("mock ptz rtsp auth props: %s", ptz)
 	}
 }
 

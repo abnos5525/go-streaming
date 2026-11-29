@@ -1,0 +1,14 @@
+# Optional mock ONVIF PTZ for the go-streaming scenario button «دوربین PTZ (ONVIF)».
+#   docker compose -f docker-compose.ptz.yml up -d
+# RTSP: rtsp://admin:admin@127.0.0.1:8554/stream
+# ONVIF PTZ: http://127.0.0.1:8080/onvif/ptz_service
+services:
+  mock-ptz:
+    image: ghcr.io/ohcnetwork/mock-ptz-camera:latest
+    ports:
+      - "8554:8554"
+      - "8080:8080"
+    environment:
+      TLS_ENABLED: "false"
+      CAMERA_USER: admin
+      CAMERA_PASS: admin

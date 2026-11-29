@@ -1,5 +1,7 @@
 import { useEffect, useRef } from "react";
 import Hls from "hls.js";
+import { hlsLiveConfig } from "@/hlsLive";
+import { onHlsFatal, resetRtcMedia, watchRtcPlayback } from "@/playbackHealth";
 
 type Slot = { offer: string; channel: string; dc_id: number };
 
@@ -7,14 +9,15 @@ export function LiveView({
   origin,
   mediaURL,
   outputType,
-  active = true,
+  baselineWebRTC = false,
 }: {
   origin: string;
   mediaURL: string;
   outputType: 6 | 7;
-  active?: boolean;
+  baselineWebRTC?: boolean;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const hlsRef = useRef<Hls | null>(null);
   const id = mediaURL.match(/\/(?:hls|webrtc)\/([0-9a-f]{16})\//i)?.[1] ?? "";
 
   useEffect(() => {
@@ -27,37 +30,19 @@ export function LiveView({
     arm();
     if (outputType === 6) {
       if (Hls.isSupported()) {
-        const player = new Hls({ lowLatencyMode: true, enableWorker: false });
+        const player = new Hls(hlsLiveConfig());
+        hlsRef.current = player;
         player.loadSource(mediaURL);
         player.attachMedia(video);
         player.on(Hls.Events.MANIFEST_PARSED, arm);
-        player.on(Hls.Events.ERROR, (_, data) => {
-          if (!data.fatal) return;
-          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) player.recoverMediaError();
-          else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) player.startLoad();
+        player.on(Hls.Events.ERROR, (_, data) => onHlsFatal(player, video, data));
+        const wake = window.setInterval(() => {
+          if (!video.paused) return;
           arm();
-        });
-        let lastT = -1;
-        let stuck = 0;
-        const timer = window.setInterval(() => {
-          if (video.paused || video.readyState < 2) {
-            stuck = 0;
-            lastT = video.currentTime;
-            arm();
-            return;
-          }
-          if (video.currentTime === lastT) {
-            if (++stuck >= 6) {
-              stuck = 0;
-              player.startLoad();
-            }
-          } else {
-            stuck = 0;
-          }
-          lastT = video.currentTime;
-        }, 500);
+        }, 2000);
         return () => {
-          window.clearInterval(timer);
+          hlsRef.current = null;
+          window.clearInterval(wake);
           player.destroy();
         };
       }
@@ -82,14 +67,14 @@ export function LiveView({
         const slot = (await viewers.json()) as Slot;
         pc = new RTCPeerConnection({ iceServers: loopbackIce() });
         pc.addTransceiver("video", { direction: "recvonly" });
-        if (firefoxUA()) preferBaselineH264(pc);
+        if (baselineWebRTC || firefoxUA()) preferBaselineH264(pc);
         else preferMainH264(pc);
         pc.createDataChannel(slot.channel, { negotiated: true, id: slot.dc_id });
         pc.ontrack = (event) => {
           const receiver = event.receiver as RTCRtpReceiver & { playoutDelayHint?: number };
           const ff = firefoxUA();
-          const jt = ff ? 120 : 200;
-          const pd = ff ? 0.12 : 0.2;
+          const jt = ff ? 60 : 80;
+          const pd = ff ? 0.05 : 0.08;
           try {
             receiver.jitterBufferTarget = jt;
             receiver.playoutDelayHint = pd;
@@ -122,11 +107,18 @@ export function LiveView({
           }
           await pc.setRemoteDescription(await answer.json());
           arm();
-          while (!closed && pc.connectionState !== "failed" && pc.iceConnectionState !== "failed") {
-            if (await videoShowsFrame(video)) return;
+          await waitRTCConnected(pc, () => closed);
+          if (closed) return;
+          try {
+            await watchRtcPlayback(pc, video, () => closed);
+          } catch {
+            resetRtcMedia(video, pc);
+            pc = null;
           }
         } catch {
-          await sleep(400);
+          resetRtcMedia(video, pc);
+          pc = null;
+          await sleep(250);
         }
       }
     })();
@@ -134,15 +126,7 @@ export function LiveView({
       closed = true;
       pc?.close();
     };
-  }, [id, mediaURL, origin, outputType]);
-
-  useEffect(() => {
-    if (!active) return;
-    const video = videoRef.current;
-    if (!video) return;
-    video.muted = true;
-    void video.play().catch(() => undefined);
-  }, [active]);
+  }, [id, mediaURL, origin, outputType, baselineWebRTC]);
 
   return <video ref={videoRef} className="live" autoPlay playsInline muted controls />;
 }
@@ -244,20 +228,33 @@ async function webrtcReady(origin: string, id: string, closed: () => boolean) {
   return false;
 }
 
-function videoShowsFrame(video: HTMLVideoElement) {
-  return new Promise<boolean>((resolve) => {
-    const timer = window.setTimeout(() => {
-      video.removeEventListener("resize", done);
-      resolve(video.videoWidth > 0);
-    }, 6000);
+async function waitRTCConnected(pc: RTCPeerConnection, closed: () => boolean) {
+  if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") return;
+  await new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error("ice timeout")), 12000);
     const done = () => {
-      if (video.videoWidth <= 0) return;
-      window.clearTimeout(timer);
-      video.removeEventListener("resize", done);
-      resolve(true);
+      if (closed()) {
+        window.clearTimeout(timer);
+        reject(new Error("closed"));
+        return;
+      }
+      const ok = pc.connectionState === "connected" || pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed";
+      const bad = pc.connectionState === "failed" || pc.iceConnectionState === "failed";
+      if (ok) {
+        window.clearTimeout(timer);
+        pc.removeEventListener("connectionstatechange", done);
+        pc.removeEventListener("iceconnectionstatechange", done);
+        resolve();
+      } else if (bad) {
+        window.clearTimeout(timer);
+        pc.removeEventListener("connectionstatechange", done);
+        pc.removeEventListener("iceconnectionstatechange", done);
+        reject(new Error("failed"));
+      }
     };
-    video.addEventListener("resize", done);
-    if (video.videoWidth > 0) done();
+    pc.addEventListener("connectionstatechange", done);
+    pc.addEventListener("iceconnectionstatechange", done);
+    done();
   });
 }
 

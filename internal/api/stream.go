@@ -138,24 +138,23 @@ const src = '` + src + `';
 const v = document.getElementById('v');
 let hlsPlayer = null;
 if (window.Hls && Hls.isSupported()) {
-  hlsPlayer = new Hls({lowLatencyMode: true, enableWorker: false});
+  hlsPlayer = new Hls({lowLatencyMode: true, enableWorker: false, backBufferLength: 4, liveBackBufferLength: 1, liveSyncDuration: 0.6, liveMaxLatencyDuration: 2.5, maxBufferLength: 8});
   hlsPlayer.loadSource(src);
   hlsPlayer.attachMedia(v);
-  // Chrome MSE can stick on a part/playlist gap; recover without a full refresh.
+  function recoverHLS() {
+    try { hlsPlayer.recoverMediaError(); } catch (x) {}
+    const edge = hlsPlayer.liveSyncPosition;
+    try {
+      if (edge !== undefined && isFinite(edge)) hlsPlayer.startLoad(Math.max(0, edge - 0.15));
+      else hlsPlayer.startLoad();
+    } catch (x) { try { hlsPlayer.startLoad(); } catch (y) {} }
+    v.play().catch(()=>{});
+  }
   hlsPlayer.on(Hls.Events.ERROR, (_, data) => {
     if (!data || !data.fatal) return;
-    if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hlsPlayer.recoverMediaError();
-    else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hlsPlayer.startLoad();
+    if (data.type === Hls.ErrorTypes.MEDIA_ERROR || data.type === Hls.ErrorTypes.NETWORK_ERROR) recoverHLS();
     else { try { hlsPlayer.destroy(); } catch (x) {} location.reload(); }
   });
-  let lastT = -1, stuck = 0;
-  setInterval(() => {
-    if (!v || v.paused || v.readyState < 2) { stuck = 0; lastT = v ? v.currentTime : -1; return; }
-    if (v.currentTime === lastT) {
-      if (++stuck >= 6) { stuck = 0; try { hlsPlayer.startLoad(); } catch (x) {} }
-    } else { stuck = 0; }
-    lastT = v.currentTime;
-  }, 500);
 }
 else if (v.canPlayType('application/vnd.apple.mpegurl')) { v.src = src; }
 </script>
@@ -192,7 +191,7 @@ async function startRTC() {
       const ovdc = pc.createDataChannel(slot.channel, {negotiated:true, id: slot.dc_id});
       ovdc.onmessage = e => { try { feedOv(JSON.parse(e.data)); } catch (x) {} };
       pc.ontrack = e => {
-        const jt = ff ? 120 : 200, pd = ff ? 0.12 : 0.2;
+        const jt = ff ? 60 : 80, pd = ff ? 0.05 : 0.08;
         try { e.receiver.jitterBufferTarget = jt; e.receiver.playoutDelayHint = pd; } catch (x) {}
         v.srcObject = (e.streams && e.streams[0]) ? e.streams[0] : new MediaStream([e.track]);
         v.play().catch(()=>{});
@@ -263,24 +262,40 @@ async function startRTC() {
         const black = setTimeout(() => {
           if (v.videoWidth === 0) rej(new Error('no video'));
         }, 15000);
-        let lastT = v.currentTime, stuck = 0;
+        let lastT = v.currentTime, stuck = 0, discAt = 0, lastBytes = 0, byteStall = 0;
+        const bail = (why) => { clearInterval(freeze); clearInterval(stats); clearTimeout(black); pc.removeEventListener('connectionstatechange', onConn); pc.removeEventListener('iceconnectionstatechange', onIce); rej(new Error(why)); };
+        const stats = setInterval(() => {
+          if (v.videoWidth === 0) return;
+          pc.getStats().then(st => {
+            let bytes = 0;
+            st.forEach(r => { if (r.type === 'inbound-rtp' && r.kind === 'video') bytes = r.bytesReceived || 0; });
+            if (bytes <= lastBytes) { if (++byteStall >= 3) bail('stall'); }
+            else { byteStall = 0; lastBytes = bytes; }
+          });
+        }, 350);
         const freeze = setInterval(() => {
           if (v.videoWidth === 0) return;
           if (v.currentTime === lastT) {
-            if (++stuck >= 6) { clearInterval(freeze); clearTimeout(black); rej(new Error('frozen')); }
+            if (++stuck >= 4) bail('frozen');
           } else { stuck = 0; lastT = v.currentTime; }
-        }, 500);
-        pc.addEventListener('connectionstatechange', function f() {
-          if (pc.connectionState === 'failed' || pc.connectionState === 'closed' || pc.iceConnectionState === 'failed') {
-            clearInterval(freeze);
-            clearTimeout(black);
-            pc.removeEventListener('connectionstatechange', f);
-            rej(new Error('lost'));
+        }, 400);
+        const onIce = () => {
+          if (pc.iceConnectionState === 'disconnected') {
+            if (!discAt) discAt = Date.now();
+            else if (Date.now() - discAt > 1200) bail('lost');
+            return;
           }
-        });
+          discAt = 0;
+          if (pc.iceConnectionState === 'failed') bail('lost');
+        };
+        const onConn = () => {
+          if (pc.connectionState === 'failed' || pc.connectionState === 'closed') bail('lost');
+        };
+        pc.addEventListener('connectionstatechange', onConn);
+        pc.addEventListener('iceconnectionstatechange', onIce);
       });
     } catch (e) {
-      try { if (pc) pc.close(); } catch (_) {}
+      try { v.srcObject = null; if (pc) pc.close(); } catch (_) {}
       pc = null;
       s.textContent = 'WEBRTC ' + (e && e.message ? e.message : 'RECONNECTING');
       await new Promise(r => setTimeout(r, 400));

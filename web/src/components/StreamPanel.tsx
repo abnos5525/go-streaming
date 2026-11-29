@@ -6,6 +6,7 @@ export type SlidePane = {
   mediaURL: string;
   outputType: 6 | 7;
   active: boolean;
+  baselineWebRTC?: boolean;
 };
 
 type StreamPanelProps = {
@@ -15,6 +16,7 @@ type StreamPanelProps = {
   playerURL: string;
   liveError: string;
   outputs: unknown;
+  showPtzTerminal?: boolean;
   slide?: { label: string; onPrev: () => void; onNext: () => void };
 };
 
@@ -25,6 +27,7 @@ export function StreamPanel({
   playerURL,
   liveError,
   outputs,
+  showPtzTerminal = false,
   slide,
 }: StreamPanelProps) {
   return (
@@ -34,16 +37,18 @@ export function StreamPanel({
       </p>
       <div className="stream-video">
         {playerURL
-          ? panes.map((pane) => (
-              <div key={pane.key} className={pane.active ? "slide-pane on" : "slide-pane"}>
-                <LiveView
-                  origin={origin}
-                  mediaURL={pane.mediaURL}
-                  outputType={pane.outputType}
-                  active={pane.active}
-                />
-              </div>
-            ))
+          ? panes
+              .filter((pane) => pane.active)
+              .map((pane) => (
+                <div key={pane.key} className="slide-pane on">
+                  <LiveView
+                    origin={origin}
+                    mediaURL={pane.mediaURL}
+                    outputType={pane.outputType}
+                    baselineWebRTC={pane.baselineWebRTC}
+                  />
+                </div>
+              ))
           : null}
         {slide ? (
           <>
@@ -58,12 +63,14 @@ export function StreamPanel({
         ) : null}
       </div>
       {liveError ? <p className="err">{liveError}</p> : null}
-      <JsonTerminal
-        title="outputs · ptz"
-        hint="ptz:ack"
-        value={outputs}
-        placeholder="{ move joystick — ack appears here }"
-      />
+      {showPtzTerminal ? (
+        <JsonTerminal
+          title="outputs · ptz"
+          hint="ptz:ack"
+          value={outputs}
+          placeholder="{ move joystick — ack appears here }"
+        />
+      ) : null}
     </div>
   );
 }

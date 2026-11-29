@@ -44,22 +44,26 @@ Optional: Docker (see below).
 git clone https://github.com/abnos5525/go-streaming.git
 cd go-streaming
 go mod download
-go run .
 ```
 
-Server listens on **http://127.0.0.1:8085**.
-
-### Docs site
-
-The home page is a React walkthrough. Install [pnpm](https://pnpm.io/installation) once, then:
+**One terminal (Go + Vite, Ctrl+C stops both):**
 
 ```bash
-cd web
-pnpm install
-pnpm dev
+# Windows
+dev.cmd
+
+# or
+.\scripts\dev.ps1
 ```
 
-With a built SPA, open **http://127.0.0.1:8085/docs/** on the same process as the API (no separate Vite port). For UI development only: `pnpm dev` → **http://127.0.0.1:5173/docs/**.
+- API: **http://127.0.0.1:8085**
+- Docs UI (HMR): **http://127.0.0.1:5173/docs/**
+
+API only: `go run .` → **http://127.0.0.1:8085**. Built SPA at **http://127.0.0.1:8085/docs/** after `cd web && pnpm build`.
+
+### Docs site (manual)
+
+Install [pnpm](https://pnpm.io/installation) once in `web/`, then `pnpm dev` if you split processes instead of `dev.cmd`.
 
 1. The map is Record → go-streaming → React. **کلمات کلیدی** opens the glossary and lights the matching station.
 2. Click the **go-streaming** card. The inside view has 24 steps: file, method, and the media/control planes for that step.
@@ -184,7 +188,7 @@ grpcurl -plaintext 127.0.0.1:9095 stream.v1.Control/Status
 
 `output_type` is `6` (LL-HLS) or `7` (WebRTC). Stop uses the same source URL.
 
-### WebSocket PTZ (stub)
+### WebSocket PTZ
 
 After **Start**, open `ws://127.0.0.1:8085/ptz?id={session_id}` (same 16-hex id as HLS/WebRTC paths). Send:
 
@@ -192,7 +196,14 @@ After **Start**, open `ws://127.0.0.1:8085/ptz?id={session_id}` (same 16-hex id 
 {"type":"ptz:move","x":0,"y":1,"zoom":0,"deviceId":"optional"}
 ```
 
-The server replies with a JSON ack and logs `[ptz]` (no real camera RPC in this repo). The **scenario** on `/docs/` connects automatically; PTZ output appears in the terminal below the video.
+For **دوربین PTZ (ONVIF)** the server forwards moves to ONVIF `ContinuousMove` / `Stop` on a local mock camera ([mock-ptz-camera](https://github.com/ohcnetwork/mock-ptz-camera)):
+
+```bash
+docker compose -f docker-compose.ptz.yml up -d
+# RTSP rtsp://admin:admin@127.0.0.1:8554/stream — needs GST_ROOT on Windows
+```
+
+Override with `PTZ_DEMO_RTSP` and `PTZ_ONVIF_URL` in `.env`. Other scenario cameras keep stub PTZ logging only; the docs UI shows joystick + JSON terminal **only** on the ONVIF demo slide.
 
 For **تصویر محلی** (`udp://127.0.0.1:5600`), the server starts an internal GStreamer ball feed on Start — no manual `gst-launch` required when `GST_ROOT` is set.
 

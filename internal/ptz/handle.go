@@ -32,19 +32,34 @@ func Handle(streamID string, raw []byte) []byte {
 	switch in.Type {
 	case "", "ptz:move":
 		callRPCs(streamID, in)
+	case "ptz:stop":
+		dev := in.DeviceID
+		if dev == "" {
+			dev = streamID
+		}
+		setZooming(dev, false)
+		if !tryOnvifStop(streamID) {
+			stubStop(dev, true, true)
+		}
+		dir = "stop"
+		in.X, in.Y, in.Zoom = 0, 0, 0
 	case "ptz:absolute":
 		dev := in.DeviceID
 		if dev == "" {
 			dev = streamID
 		}
 		setZooming(dev, false)
-		stubAbsoluteMove(dev, in.X, in.Y, in.Zoom)
+		if !tryOnvifAbsolute(streamID, in.X, in.Y, in.Zoom) {
+			stubAbsoluteMove(dev, in.X, in.Y, in.Zoom)
+		}
 	case "ptz:status":
 		dev := in.DeviceID
 		if dev == "" {
 			dev = streamID
 		}
-		stubGetStatus(dev, false)
+		if !tryOnvifStatus(streamID) {
+			stubGetStatus(dev, false)
+		}
 		dir = "status"
 	default:
 		return nil

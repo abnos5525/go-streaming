@@ -70,6 +70,7 @@ type session struct {
 	wantLL               bool
 	wantRTC              bool
 	remuxRTC             bool // gst process includes the openh264 branch
+	gstRestarts          int  // backoff remux restart after VPN / RTSP flap
 	llRef                int  // Start/Stop per lane; ingest stays while either ref > 0
 	rtcRef               int
 	ll                   *hls.Hub
@@ -230,6 +231,17 @@ func ByID(id string) (Meta, bool) {
 	return s.meta(), true
 }
 
+// IngestURL returns the source URL for a live session id (empty if unknown).
+func IngestURL(id string) string {
+	mu.Lock()
+	s := sessByID(id)
+	mu.Unlock()
+	if s == nil {
+		return ""
+	}
+	return s.url
+}
+
 func idFor(url string) string {
 	sum := sha256.Sum256([]byte(url))
 	return hex.EncodeToString(sum[:8])
@@ -255,6 +267,9 @@ func resolve(raw string) (string, error) {
 }
 
 func Start(url string, outputType int) (Meta, error) {
+	if gstDirectWebRTCRelay(url) && outputType == 6 {
+		outputType = 7
+	}
 	url, err := resolve(url)
 	if err != nil {
 		logStream("FAIL", "-", url, "start rejected: %v", err)
@@ -565,26 +580,32 @@ func (s *session) shareRemux(my int, in string) {
 	for s.alive(my) {
 		mu.Lock()
 		ok := s.gen == my && (s.wantLL || s.wantRTC)
-		rtc := ok && s.wantRTC
+		wantRTC := s.wantRTC
+		wantLL := s.wantLL
 		mu.Unlock()
 		if !ok {
 			time.Sleep(200 * time.Millisecond)
 			continue
 		}
+		dual := wantLL && wantRTC
+		rtcOnly := wantRTC && !wantLL
 		if err := gstLaunchOK(); err != nil {
 			s.set("gst-launch-1.0 not in PATH")
 			time.Sleep(2 * time.Second)
 			continue
 		}
-		hconn, hport, err := bindRTCPort(s.id)
-		if err != nil {
-			s.set(err.Error())
-			time.Sleep(2 * time.Second)
-			continue
+		var hconn, rconn net.PacketConn
+		var hport, rport int
+		var err error
+		if dual || !rtcOnly {
+			hconn, hport, err = bindRTCPort(s.id)
+			if err != nil {
+				s.set(err.Error())
+				time.Sleep(2 * time.Second)
+				continue
+			}
 		}
-		var rconn net.PacketConn
-		var rport int
-		if rtc {
+		if dual {
 			rconn, rport, err = bindRTCPort(s.id)
 			if err != nil {
 				_ = hconn.Close()
@@ -593,16 +614,29 @@ func (s *session) shareRemux(my int, in string) {
 				continue
 			}
 			go s.pumpRTP(my, rconn, nil)
+			go s.pumpLL(my, hconn)
+		} else if rtcOnly {
+			rconn, rport, err = bindRTCPort(s.id)
+			if err != nil {
+				s.set(err.Error())
+				time.Sleep(2 * time.Second)
+				continue
+			}
+			go s.pumpRTP(my, rconn, nil)
+		} else {
+			go s.pumpLL(my, hconn)
 		}
-		go s.pumpLL(my, hconn)
 		mu.Lock()
 		if s.gen == my {
-			s.remuxRTC = rtc
+			s.remuxRTC = dual || rtcOnly
 		}
 		mu.Unlock()
-		if rtc {
+		switch {
+		case dual:
 			s.runFF(my, 0, gstRTPCmd(in, hport, rport))
-		} else {
+		case rtcOnly:
+			s.runFF(my, 0, gstRTPCmd(in, rport))
+		default:
 			s.runFF(my, 0, gstRTPCmd(in, hport))
 		}
 		mu.Lock()
@@ -610,7 +644,9 @@ func (s *session) shareRemux(my int, in string) {
 			s.remuxRTC = false
 		}
 		mu.Unlock()
-		_ = hconn.Close()
+		if hconn != nil {
+			_ = hconn.Close()
+		}
 		if rconn != nil {
 			_ = rconn.Close()
 		}
@@ -657,6 +693,7 @@ func (s *session) runFF(my, typ int, cmd *exec.Cmd) {
 	mu.Unlock()
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
+	started := time.Now()
 	var err error
 	for {
 		select {
@@ -667,6 +704,16 @@ func (s *session) runFF(my, typ int, cmd *exec.Cmd) {
 				_ = cmd.Process.Kill()
 				err = <-done
 				goto ended
+			}
+			if time.Since(started) > 5*time.Second {
+				mu.Lock()
+				if s.gen == my {
+					s.gstRestarts = 0
+					if s.last != "" && strings.HasPrefix(s.last, "gst ") {
+						s.last = ""
+					}
+				}
+				mu.Unlock()
 			}
 		}
 	}
@@ -690,7 +737,21 @@ ended:
 	} else {
 		s.set("gst " + runLabel(typ) + " exited")
 	}
-	time.Sleep(2 * time.Second)
+	mu.Lock()
+	if alive {
+		s.gstRestarts++
+	}
+	restarts := s.gstRestarts
+	mu.Unlock()
+	time.Sleep(remuxRestartWait(restarts))
+}
+
+func remuxRestartWait(fails int) time.Duration {
+	d := 350 * time.Millisecond
+	for i := 1; i < fails && d < 3*time.Second; i++ {
+		d *= 2
+	}
+	return d
 }
 
 func (s *session) alive(my int) bool {

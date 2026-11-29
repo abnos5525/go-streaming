@@ -90,6 +90,9 @@ export default function App() {
               <Button type="button" className="btn primary" onClick={() => setView("scenario")}>
                 سناریوی پخش
               </Button>
+              <a className="btn" href="/RESUME.md" target="_blank" rel="noreferrer">
+                رزومهٔ فنی
+              </a>
             </div>
             <p className="world-hint">
               الان فقط نقشهٔ بیرون را می‌بینی. برای دیدن فایل‌ها و متدها روی <b>go-streaming</b> کلیک کن. واژه‌ها را از دکمهٔ بالا مرور کن.

@@ -237,6 +237,7 @@ func (h *Hub) Feed(raw []byte) {
 	flushRTP(jobs)
 	if idrDone {
 		h.wakePendingArms()
+		h.wakeNeedKeyResync()
 	}
 }
 
@@ -322,6 +323,46 @@ func (h *Hub) wakePendingArms() {
 	for _, o := range outs {
 		go h.Arm(o)
 	}
+}
+
+// wakeNeedKeyResync replays an IDR on viewers that dropped a full send queue.
+// Chrome holds the last frame with needKey set until a clean keyframe arrives;
+// VPN jitter often fills the queue once and looks like a permanent freeze.
+func (h *Hub) wakeNeedKeyResync() {
+	h.mu.Lock()
+	if len(h.sps) == 0 || len(h.pps) == 0 || len(h.idr) == 0 {
+		h.mu.Unlock()
+		return
+	}
+	var outs []*Out
+	for _, o := range h.outs {
+		if o != nil && o.needKey.Load() && !o.arming {
+			outs = append(outs, o)
+		}
+	}
+	h.mu.Unlock()
+	for _, o := range outs {
+		go h.resyncOut(o)
+	}
+}
+
+func (h *Hub) resyncOut(out *Out) {
+	h.mu.Lock()
+	if out == nil || out.arming || !out.needKey.Load() || len(h.idr) == 0 {
+		h.mu.Unlock()
+		return
+	}
+	out.arming = true
+	jobs := h.planIDRLocked(out, true)
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		out.arming = false
+		out.needKey.Store(false)
+		out.hold = false
+		h.mu.Unlock()
+	}()
+	flushRTP(jobs)
 }
 
 // PushStart replays the last keyframe on the unbound hub track. Tests use it.

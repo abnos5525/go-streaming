@@ -4,11 +4,11 @@ import { createPtzSocket, type PtzAck, type PtzSocket } from "@/ptzSocket";
 const PAD_SIZE = 200;
 const KNOB_SIZE = 48;
 const KNOB_MAX = PAD_SIZE / 2 - KNOB_SIZE / 2 - 6;
-const DEAD_ZONE = 0.08;
-const KEEPALIVE_MS = 800;
-const MIN_SEND_MS = 200;
-// Pad sends only after the pointer actually drags, not on a stationary click (even off-center).
-const MIN_DRAG_PX = 16;
+const DEAD_ZONE = 0.06;
+// ONVIF ContinuousMove timeout on server defaults PT1S — renew below that.
+const KEEPALIVE_MS = 350;
+const MIN_SEND_MS = 50;
+const MIN_DRAG_PX = 8;
 
 type Vec = { x: number; y: number };
 
@@ -82,7 +82,7 @@ export function PtzJoystick({ apiOrigin, streamId, disabled = false, streamLive 
     socketRef.current = s;
     return () => {
       try {
-        s.emit("ptz:move", { x: 0, y: 0, zoom: 0, deviceId: deviceIdRef.current }, forwardAck);
+        s.emit("ptz:stop", { deviceId: deviceIdRef.current }, forwardAck);
       } catch {
         /* ignore */
       }
@@ -136,14 +136,18 @@ export function PtzJoystick({ apiOrigin, streamId, disabled = false, streamLive 
       const v = vecRef.current;
       const z = zoomDirRef.current;
       const prev = lastSentRef.current;
-      const same =
-        Math.abs(v.x - prev.x) < DEAD_ZONE &&
-        Math.abs(v.y - prev.y) < DEAD_ZONE &&
-        Math.abs(z - prev.z) < DEAD_ZONE;
       const age = Date.now() - prev.t;
-      if (!keepalive && same) return;
-      if (!keepalive && age < MIN_SEND_MS) return;
-      if (keepalive && same && age < KEEPALIVE_MS) return;
+      const same =
+        Math.abs(v.x - prev.x) < 0.02 &&
+        Math.abs(v.y - prev.y) < 0.02 &&
+        Math.abs(z - prev.z) < 0.02;
+      if (keepalive) {
+        if (age < KEEPALIVE_MS) return;
+        lastSentRef.current = { x: v.x, y: v.y, z, t: Date.now() };
+        emitMove(v, z);
+        return;
+      }
+      if (same && age < MIN_SEND_MS) return;
       lastSentRef.current = { x: v.x, y: v.y, z, t: Date.now() };
       emitMove(v, z);
     },
@@ -174,14 +178,15 @@ export function PtzJoystick({ apiOrigin, streamId, disabled = false, streamLive 
 
   const stopAll = useCallback(() => {
     clearTimer();
+    draggingRef.current = false;
+    setDragging(false);
+    armedRef.current = false;
     vecRef.current = { x: 0, y: 0 };
     zoomDirRef.current = 0;
     setZoomDir(0);
-    socketRef.current?.emit(
-      "ptz:move",
-      { x: 0, y: 0, zoom: 0, deviceId: deviceIdRef.current },
-      forwardAck,
-    );
+    setKnob({ x: 0, y: 0 });
+    lastSentRef.current = { x: 0, y: 0, z: 0, t: Date.now() };
+    socketRef.current?.emit("ptz:stop", { deviceId: deviceIdRef.current }, forwardAck);
   }, [clearTimer, forwardAck]);
 
   useEffect(() => {
@@ -246,20 +251,8 @@ export function PtzJoystick({ apiOrigin, streamId, disabled = false, streamLive 
 
   const onPointerEnd = useCallback(() => {
     if (!draggingRef.current) return;
-    draggingRef.current = false;
-    setDragging(false);
-    const wasArmed = armedRef.current;
-    armedRef.current = false;
-    setKnob({ x: 0, y: 0 });
-    clearTimer();
-    vecRef.current = { x: 0, y: 0 };
-    if (!wasArmed) return;
-    socketRef.current?.emit(
-      "ptz:move",
-      { x: 0, y: 0, zoom: zoomDirRef.current, deviceId: deviceIdRef.current },
-      forwardAck,
-    );
-  }, [clearTimer, forwardAck]);
+    stopAll();
+  }, [stopAll]);
 
   const applyZoom = useCallback(
     (v: number) => {
@@ -267,12 +260,14 @@ export function PtzJoystick({ apiOrigin, streamId, disabled = false, streamLive 
       zoomDirRef.current = clamped;
       setZoomDir(clamped);
       if (clamped !== 0) startLoop();
-      else {
-        clearTimer();
+      else if (Math.abs(vecRef.current.x) < DEAD_ZONE && Math.abs(vecRef.current.y) < DEAD_ZONE) {
+        stopAll();
+      } else {
         emitMove(vecRef.current, 0);
+        if (draggingRef.current) startLoop();
       }
     },
-    [startLoop, clearTimer, emitMove],
+    [startLoop, stopAll, emitMove],
   );
 
   const resetZoom = useCallback(() => {

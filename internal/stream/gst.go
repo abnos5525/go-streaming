@@ -65,13 +65,70 @@ func muxInput(raw string) string {
 	return u.String()
 }
 
+// gstDirectWebRTCRelay is the local mock ONVIF camera (Baseline 720p).
+// Re-encoding with openh264 breaks WebRTC; copy the elementary stream.
+func gstDirectWebRTCRelay(in string) bool {
+	u, err := url.Parse(strings.TrimSpace(in))
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "rtsp", "rtsps":
+	default:
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	if h != "127.0.0.1" && h != "localhost" && h != "::1" {
+		return false
+	}
+	if p := u.Port(); p != "" && p != "8554" {
+		return false
+	}
+	return true
+}
+
+func gstRTSPSource(in string) []string {
+	u, err := url.Parse(in)
+	if err != nil {
+		return []string{
+			"rtspsrc", "location=" + in,
+			"latency=0", "buffer-mode=none", "protocols=tcp",
+			"tcp-timeout=60000000000", "timeout=10000000",
+		}
+	}
+	loc := *u
+	user, pw := "", ""
+	if loc.User != nil {
+		user = loc.User.Username()
+		pw, _ = loc.User.Password()
+		loc.User = nil
+	}
+	lat, buf := "0", "none"
+	if gstDirectWebRTCRelay(in) {
+		lat, buf = "150", "auto"
+	}
+	args := []string{
+		"rtspsrc",
+		"location=" + loc.String(),
+		"latency=" + lat, "buffer-mode=" + buf, "protocols=tcp",
+		"tcp-timeout=60000000000", "timeout=10000000",
+		"retry=20",
+	}
+	if user != "" {
+		args = append(args, "user-id="+user)
+		if pw != "" {
+			args = append(args, "user-pw="+pw)
+		}
+	}
+	return args
+}
+
 func gstSrc(in string) []string {
 	low := strings.ToLower(in)
 	if strings.HasPrefix(low, "rtsp://") || strings.HasPrefix(low, "rtsps://") {
-		return []string{
-			"rtspsrc", "location=" + in, "latency=0", "protocols=tcp",
-			"!", "rtph264depay", "!", "h264parse", "config-interval=-1",
-		}
+		head := gstRTSPSource(in)
+		tail := []string{"!", "rtph264depay", "!", "h264parse", "config-interval=-1"}
+		return append(head, tail...)
 	}
 	if strings.Contains(low, ".sdp") {
 		return []string{
@@ -100,26 +157,26 @@ func gstSrc(in string) []string {
 func gstRTPCmd(in string, ports ...int) *exec.Cmd {
 	args := []string{"-q", "-e"}
 	args = append(args, gstSrc(in)...)
+	q := []string{"!", "queue", "max-size-buffers=0", "max-size-time=0", "max-size-bytes=0", "leaky=downstream"}
 	if len(ports) <= 1 {
-		args = append(args, "!", "rtph264pay", "config-interval=-1", "pt=96")
 		port := 0
 		if len(ports) == 1 {
 			port = ports[0]
 		}
+		args = append(args, "!", "rtph264pay", "config-interval=-1", "pt=96")
 		args = append(args, "!", "udpsink", "host=127.0.0.1", "port="+strconv.Itoa(port), "sync=false", "async=false")
 		return gstCmd(args)
 	}
-	// Tee elementary H264 before rtph264pay. The WebRTC branch re-encodes Main
-	// cameras to Baseline for Firefox OpenH264.
-	args = append(args, "!", "tee", "name=t",
-		"!", "queue", "!", "rtph264pay", "config-interval=-1", "pt=96",
-		"!", "udpsink", "host=127.0.0.1", "port="+strconv.Itoa(ports[0]), "sync=false", "async=false",
-	)
+	args = append(args, "!", "tee", "name=t")
+	args = append(args, q...)
+	args = append(args, "t.")
+	args = append(args, q...)
+	args = append(args, "!", "rtph264pay", "config-interval=-1", "pt=96")
+	args = append(args, "!", "udpsink", "host=127.0.0.1", "port="+strconv.Itoa(ports[0]), "sync=false", "async=false")
 	for i, port := range ports[1:] {
-		args = append(args, "t.", "!", "queue")
-		if i == 0 {
-			// 720p Baseline: a 1080p IDR does not fit the viewer queue, and
-			// Firefox OpenH264 will not decode level 4.0 (profile 42e028).
+		args = append(args, "t.")
+		args = append(args, q...)
+		if i == 0 && !gstDirectWebRTCRelay(in) {
 			args = append(args,
 				"!", "avdec_h264",
 				"!", "videoscale",
@@ -128,6 +185,8 @@ func gstRTPCmd(in string, ports ...int) *exec.Cmd {
 				"!", "h264parse", "config-interval=-1",
 				"!", "rtph264pay", "config-interval=-1", "pt=96",
 			)
+		} else {
+			args = append(args, "!", "rtph264pay", "config-interval=-1", "pt=96")
 		}
 		args = append(args, "!", "udpsink", "host=127.0.0.1", "port="+strconv.Itoa(port), "sync=false", "async=false")
 	}

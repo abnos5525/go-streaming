@@ -36,6 +36,14 @@ func TestSDP(t *testing.T) {
 	}
 }
 
+func TestVpnIface(t *testing.T) {
+	for _, name := range []string{"WireGuard Tunnel", "OpenVPN TAP-Windows", "NordLynx", "Ethernet 2"} {
+		if vpnIface(name) != (name == "WireGuard Tunnel" || name == "OpenVPN TAP-Windows" || name == "NordLynx") {
+			t.Fatalf("vpnIface(%q)", name)
+		}
+	}
+}
+
 func TestParsePacket(t *testing.T) {
 	pkt := make([]byte, 12)
 	pkt[0] = 0x80

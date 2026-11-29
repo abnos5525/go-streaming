@@ -35,7 +35,7 @@ func (s *session) startLLLocked() error {
 	s.llNeedIDR.Store(false)
 	s.llAU = hls.Acc{}
 	s.llFU = nil
-	ch := make(chan []byte, 1024)
+	ch := make(chan []byte, 4096) // VPN jitter: avoid llNeedIDR stalls from brief mux lag
 	s.llCh = ch
 	go s.pumpLLLive(ch)
 	return nil

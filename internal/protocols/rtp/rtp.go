@@ -57,7 +57,23 @@ func ifaceByIP(ip string) *net.Interface {
 	return nil
 }
 
-// LanIPv4 prefers 192.168/10 addresses for multicast joins.
+// vpnIface reports tunnel/virtual NICs so LanIPv4 does not bind IGMP to them
+// when a VPN is up (common cause of multicast drop / flap).
+func vpnIface(name string) bool {
+	n := strings.ToLower(name)
+	for _, needle := range []string{
+		"wireguard", "wintun", "tun", "tap", "openvpn", "nordlynx", "nordvpn",
+		"zerotier", "tailscale", "cisco", "anyconnect", "proton", "mullvad",
+		"softether", "pptp", "l2tp", "ppp", "tunnel", "vpn",
+	} {
+		if strings.Contains(n, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// LanIPv4 prefers 192.168 before 10.x on physical NICs for multicast joins.
 func LanIPv4() string {
 	var lan10, lan192, fallback string
 	ifaces, err := net.Interfaces()
@@ -65,7 +81,7 @@ func LanIPv4() string {
 		return ""
 	}
 	for _, ifi := range ifaces {
-		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagLoopback != 0 {
+		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagLoopback != 0 || vpnIface(ifi.Name) {
 			continue
 		}
 		addrs, _ := ifi.Addrs()
@@ -76,6 +92,10 @@ func LanIPv4() string {
 			}
 			ip := n.IP.To4()
 			if ip == nil || ip[0] == 169 {
+				continue
+			}
+			// RFC 6598 — often VPN / carrier; skip for camera multicast.
+			if ip[0] == 100 && ip[1] >= 64 && ip[1] <= 127 {
 				continue
 			}
 			s := ip.String()

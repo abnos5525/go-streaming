@@ -15,7 +15,7 @@ export type PtzAck = {
   streamId?: string;
 };
 
-export type PtzEmitEvent = "ptz:move" | "ptz:status" | "ptz:absolute";
+export type PtzEmitEvent = "ptz:move" | "ptz:stop" | "ptz:status" | "ptz:absolute";
 
 type Fn = () => void;
 type ErrFn = (err: Error) => void;
@@ -108,15 +108,17 @@ export function createPtzSocket(apiOrigin: string, streamId: string): PtzSocket 
       const payload =
         event === "ptz:status"
           ? { type: "ptz:status", deviceId: body.deviceId }
-          : event === "ptz:absolute"
-            ? { type: "ptz:absolute", zoom: body.zoom ?? 0, deviceId: body.deviceId }
-            : {
-                type: "ptz:move",
-                x: body.x ?? 0,
-                y: body.y ?? 0,
-                zoom: body.zoom ?? 0,
-                deviceId: body.deviceId,
-              };
+          : event === "ptz:stop"
+            ? { type: "ptz:stop", deviceId: body.deviceId }
+            : event === "ptz:absolute"
+              ? { type: "ptz:absolute", zoom: body.zoom ?? 0, deviceId: body.deviceId }
+              : {
+                  type: "ptz:move",
+                  x: body.x ?? 0,
+                  y: body.y ?? 0,
+                  zoom: body.zoom ?? 0,
+                  deviceId: body.deviceId,
+                };
       ws.send(JSON.stringify(payload));
     },
   };

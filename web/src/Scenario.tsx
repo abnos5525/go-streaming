@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { PtzJoystick } from "@/components/PtzJoystick";
 import { StreamPanel } from "@/components/StreamPanel";
 import { apiBaseURL } from "@/config/api";
+import { isPtzDemoSource, ptzDemoCamera } from "@/cameras";
 import type { PtzAck } from "@/ptzSocket";
 
 type StartBody = { url: string; output_type: number };
@@ -13,7 +14,8 @@ const localCamera = "udp://127.0.0.1:5600"; // server starts ball feed on Start;
 const cameraButtons = [
   { source: demoCamera, label: "دوربین دریاچه" },
   { source: squareCamera, label: "دوربین میدان" },
-  { source: localCamera, label: "تصویر محلی" },
+  { source: localCamera, label: "تصویر محلی (UDP)" },
+  { source: ptzDemoCamera, label: "دوربین PTZ (ONVIF)" },
 ] as const;
 
 type Slide = { source: string; label: string; mediaURL: string; lane: 6 | 7 };
@@ -71,7 +73,11 @@ export function Scenario() {
     setPtzOut(ack);
   }, []);
 
-  const streamOutputs = useMemo(() => (ptzOut ? { ptz: ptzOut } : undefined), [ptzOut]);
+  const ptzActive = Boolean(active && isPtzDemoSource(active.source));
+  const streamOutputs = useMemo(
+    () => (ptzActive && ptzOut ? { ptz: ptzOut } : undefined),
+    [ptzActive, ptzOut],
+  );
 
   useEffect(() => {
     if (!sessionId) setPtzOut(null);
@@ -154,13 +160,14 @@ export function Scenario() {
   }
 
   async function armStream(lane: 6 | 7) {
+    const laneOut = isPtzDemoSource(source.trim()) ? 7 : lane;
     if (!tokenReady || !token.trim()) {
       setToast("خطای دسترسی — ابتدا توکن را دریافت کنید");
       return;
     }
     setBusy(true);
     setError("");
-    const body: StartBody = { url: source.trim(), output_type: lane };
+    const body: StartBody = { url: source.trim(), output_type: laneOut };
     try {
       const res = await fetch(`${origin}/stream/start`, {
         method: "POST",
@@ -171,8 +178,8 @@ export function Scenario() {
       const data = (await res.json()) as { url?: string };
       if (!data.url) throw new Error("پاسخ بدون url");
       const src = source.trim();
-      const slide: Slide = { source: src, label: cameraLabel(src), mediaURL: data.url, lane };
-      setOutputType(lane);
+      const slide: Slide = { source: src, label: cameraLabel(src), mediaURL: data.url, lane: laneOut };
+      setOutputType(laneOut);
       setSlides((prev) => {
         const at = prev.findIndex((item) => item.source === src);
         if (at >= 0) {
@@ -241,10 +248,27 @@ export function Scenario() {
           آدرس منبع
           <input value={source} onChange={(event) => setSource(event.target.value)} spellCheck={false} />
         </label>
-        <p className="world-hint">دوربین دریاچه را Start کنید، بعد دوربین میدان را هم Start کنید. روی تصویر هاور کنید تا بین زنده‌ها جابه‌جا شوید.</p>
+        <p className="world-hint">
+          دوربین PTZ فقط روی WebRTC (کپی مستقیم H.264) پخش می‌شود. جوی‌استیک و ترمینال JSON فقط برای «دوربین PTZ (ONVIF)» است. اول{" "}
+          <code>docker compose -f docker-compose.ptz.yml up -d</code> (mock از{" "}
+          <a href="https://github.com/ohcnetwork/mock-ptz-camera" rel="noreferrer" target="_blank">
+            mock-ptz-camera
+          </a>
+          )، بعد Start روی همان دکمه.
+        </p>
         <div className="row">
           {cameraButtons.map((cam) => (
-            <Button key={cam.source} type="button" disabled={busy} onClick={() => setSource(cam.source)}>
+            <Button
+              key={cam.source}
+              type="button"
+              variant={cam.source === ptzDemoCamera ? "primary" : "default"}
+              disabled={busy}
+              aria-pressed={source === cam.source}
+              onClick={() => {
+                setSource(cam.source);
+                if (isPtzDemoSource(cam.source)) setOutputType(7);
+              }}
+            >
               {cam.label}
             </Button>
           ))}
@@ -268,10 +292,10 @@ export function Scenario() {
           نوع خروجی
           <select
             value={lane}
-            disabled={busy}
+            disabled={busy || isPtzDemoSource(source)}
             onChange={(event) => onOutputTypeChange(event.target.value === "7" ? 7 : 6)}
           >
-            <option value={6}>LL-HLS</option>
+            {!isPtzDemoSource(source) ? <option value={6}>LL-HLS</option> : null}
             <option value={7}>WebRTC</option>
           </select>
         </label>
@@ -285,10 +309,11 @@ export function Scenario() {
         </div>
         {error ? <p className="err">{error}</p> : null}
         {mediaURL ? (
-          <div className="scenario-stage box" ref={viewRef}>
+          <div className={`scenario-stage box${ptzActive ? "" : " no-ptz"}`} ref={viewRef}>
             <StreamPanel
               origin={origin}
               mediaURL={playMediaURL || mediaURL}
+              showPtzTerminal={ptzActive}
               panes={slides.map((slide, index) => {
                 const id = streamId(slide.mediaURL);
                 return {
@@ -296,6 +321,7 @@ export function Scenario() {
                   mediaURL: id ? playbackURL(origin, id, slide.lane) : slide.mediaURL,
                   outputType: slide.lane,
                   active: index === Math.min(slideAt, slides.length - 1),
+                  baselineWebRTC: isPtzDemoSource(slide.source),
                 };
               })}
               playerURL={playerURL}
@@ -321,13 +347,15 @@ export function Scenario() {
                   : undefined
               }
             />
-            <PtzJoystick
-              apiOrigin={origin}
-              streamId={sessionId}
-              disabled={!sessionId}
-              streamLive={streamLive}
-              onOutput={onPtzOutput}
-            />
+            {ptzActive ? (
+              <PtzJoystick
+                apiOrigin={origin}
+                streamId={sessionId}
+                disabled={!sessionId}
+                streamLive={streamLive}
+                onOutput={onPtzOutput}
+              />
+            ) : null}
           </div>
         ) : null}
       </form>
