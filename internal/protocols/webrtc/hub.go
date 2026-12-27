@@ -25,11 +25,12 @@ type Out struct {
 	q          chan *rtp.Packet
 	quit       chan struct{}
 	once       sync.Once
+	hub        *Hub
 	dropped    atomic.Uint64
 	needKey    atomic.Bool // send-queue gap: skip until next IDR (Chrome freeze)
 }
 
-const outQ = 512 // 720p IDR can exceed 256 RTP packets; dropping mid-IDR freezes Chrome until next key
+const outQ = 8192 // VPN jitter: absorb bursts so Chrome does not drop a 720p IDR and freeze until next GOP
 
 // Track is the local RTP track to AddTrack on the peer connection.
 func (o *Out) Track() *pion.TrackLocalStaticRTP { return o.track }
@@ -60,7 +61,11 @@ func (o *Out) enqueue(p *rtp.Packet) {
 		n := o.dropped.Add(1)
 		// Gap in the RTP sequence: Chrome holds the last decoded frame until a
 		// clean IDR. Gate live P-frames via needKey (see planWritesLocked).
-		o.needKey.Store(true)
+		if o.needKey.CompareAndSwap(false, true) {
+			if h := o.hub; h != nil {
+				go h.wakeNeedKeyResync()
+			}
+		}
 		if n&0xff == 1 {
 			log.Printf("[stream] %-5s │ %-16s │ %s │ webrtc send queue full dropped=%d needKey", "WARN", "-", "-", n)
 		}
@@ -120,7 +125,7 @@ func (h *Hub) Attach(pc *pion.PeerConnection) (*Out, error) {
 	if h.outs == nil {
 		h.outs = map[*pion.PeerConnection]*Out{}
 	}
-	out := &Out{track: tr, hold: true}
+	out := &Out{track: tr, hold: true, hub: h}
 	out.start()
 	h.outs[pc] = out
 	return out, nil
@@ -297,15 +302,56 @@ func flushRTP(jobs []rtpJob) {
 }
 
 func (h *Hub) cacheIDR(pkt *rtp.Packet) bool {
-	if !h.idrOpen || len(h.idr) >= 512 {
+	if !h.idrOpen {
+		return false
+	}
+	if len(h.idr) >= 512 {
+		// Oversized IDR: never replay a partial keyframe (black until next GOP).
+		h.idrOpen = false
+		h.idr = h.idr[:0]
 		return false
 	}
 	h.idr = append(h.idr, cloneRTP(pkt))
+	if !idrComplete(pkt) {
+		return false
+	}
+	h.idrOpen = false
+	return true
+}
+
+// idrComplete accepts cameras that omit RTP Marker: an FU-A end bit or a
+// single-packet IDR/STAP-A IDR is a complete access unit on its own.
+func idrComplete(pkt *rtp.Packet) bool {
 	if pkt.Marker {
-		h.idrOpen = false
 		return true
 	}
+	pl := pkt.Payload
+	if len(pl) < 1 {
+		return false
+	}
+	switch pl[0] & 0x1f {
+	case 5, 24:
+		return idrNAL(pl)
+	case 28:
+		return len(pl) > 1 && pl[1]&0x1f == 5 && pl[1]&0x40 != 0
+	}
 	return false
+}
+
+// Gap marks every viewer needKey and immediately replays the cached IDR so a
+// dropped queue does not freeze Chrome until the next camera GOP.
+func (h *Hub) Gap() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	for _, o := range h.outs {
+		if o != nil {
+			o.needKey.Store(true)
+		}
+	}
+	h.mu.Unlock()
+	h.wakeNeedKeyResync()
 }
 
 // wakePendingArms arms viewers that connected before any IDR was cached.
@@ -355,14 +401,19 @@ func (h *Hub) resyncOut(out *Out) {
 	out.arming = true
 	jobs := h.planIDRLocked(out, true)
 	h.mu.Unlock()
-	defer func() {
-		h.mu.Lock()
-		out.arming = false
+	before := out.dropped.Load()
+	flushRTP(jobs)
+	dropped := out.dropped.Load() != before
+	h.mu.Lock()
+	out.arming = false
+	if dropped {
+		out.needKey.Store(true)
+	} else {
 		out.needKey.Store(false)
 		out.hold = false
-		h.mu.Unlock()
-	}()
-	flushRTP(jobs)
+		out.pendingArm = false
+	}
+	h.mu.Unlock()
 }
 
 // PushStart replays the last keyframe on the unbound hub track. Tests use it.
@@ -530,8 +581,8 @@ func (h *Hub) planParamsOutLocked(out *Out, ts uint32) []rtpJob {
 
 // mapTS keeps a continuous 90 kHz clock. Same source ts (STAP-A + FU-A of
 // one AU) stays one timestamp. Small deltas, including B-frame reorder,
-// pass through. A GOP-sized jump or reset makes Chrome hold currentTime
-// (~850ms freeze then a ~0.9s jump on the live multicast, 0 dropped frames).
+// pass through. A 1s GOP jump or reset clamps to one frame tick so Chrome
+// does not hold currentTime for the gap.
 func (h *Hub) mapTS(src uint32) uint32 {
 	if !h.tsInit {
 		h.tsInit, h.srcTS, h.ts = true, src, src
@@ -557,5 +608,5 @@ func (h *Hub) HasIDR() bool {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return len(h.sps) > 0 && len(h.pps) > 0 && len(h.idr) > 0
+	return len(h.sps) > 0 && len(h.pps) > 0 && len(h.idr) > 0 && !h.idrOpen
 }

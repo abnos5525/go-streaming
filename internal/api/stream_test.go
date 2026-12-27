@@ -37,6 +37,9 @@ func TestPlayerPagesAreSingleLane(t *testing.T) {
 	if !strings.Contains(rtc, "stun.services.mozilla.com") || !strings.Contains(rtc, "gatherMs") {
 		t.Fatal("WebRTC page must use Mozilla STUN on localhost without stalling gather")
 	}
+	if !strings.Contains(rtc, "waitHostIce") || strings.Contains(rtc, "indexOf('.local') < 0") {
+		t.Fatal("WebRTC page must accept .local host candidates immediately")
+	}
 	if !strings.Contains(rtc, "new MediaStream([e.track])") {
 		t.Fatal("Firefox ontrack often has empty streams")
 	}

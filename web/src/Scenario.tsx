@@ -59,6 +59,7 @@ export function Scenario() {
   const [busy, setBusy] = useState(false);
   const [ptzOut, setPtzOut] = useState<PtzAck | null>(null);
   const viewRef = useRef<HTMLDivElement>(null);
+  const pickedSource = useRef(false);
 
   const origin = apiBaseURL;
   const active = slides[Math.min(slideAt, Math.max(slides.length - 1, 0))];
@@ -84,11 +85,22 @@ export function Scenario() {
   }, [sessionId]);
 
   useEffect(() => {
+    // The first RTCPeerConnection in a fresh renderer can block ~1s while
+    // Chrome starts WebRTC networking; warm it before the user presses Start.
+    try {
+      const warm = new RTCPeerConnection({ iceServers: [] });
+      warm.close();
+    } catch {
+      /* WebRTC unavailable */
+    }
+  }, []);
+
+  useEffect(() => {
     const ac = new AbortController();
     fetch(`${origin}/demo`, { signal: ac.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { url?: string } | null) => {
-        if (data?.url) setSource(data.url);
+        if (data?.url && !pickedSource.current) setSource(data.url);
       })
       .catch(() => {});
     return () => ac.abort();
@@ -160,24 +172,33 @@ export function Scenario() {
   }
 
   async function armStream(lane: 6 | 7) {
-    const laneOut = isPtzDemoSource(source.trim()) ? 7 : lane;
+    const src = source.trim();
+    const ptz = isPtzDemoSource(src);
+    const laneOut = ptz ? 7 : lane;
     if (!tokenReady || !token.trim()) {
       setToast("خطای دسترسی — ابتدا توکن را دریافت کنید");
       return;
     }
     setBusy(true);
     setError("");
-    const body: StartBody = { url: source.trim(), output_type: laneOut };
     try {
-      const res = await fetch(`${origin}/stream/start`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) throw new Error(await apiError(res));
-      const data = (await res.json()) as { url?: string };
+      const postStart = async (out: 6 | 7) => {
+        const body: StartBody = { url: src, output_type: out };
+        const res = await fetch(`${origin}/stream/start`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!res.ok) throw new Error(await apiError(res));
+        return (await res.json()) as { url?: string };
+      };
+      if (laneOut === 7 && !ptz) {
+        // Keep the LL-HLS lane alive beside WebRTC so the management player
+        // can fall back when the browser cannot complete ICE.
+        await postStart(6);
+      }
+      const data = await postStart(laneOut);
       if (!data.url) throw new Error("پاسخ بدون url");
-      const src = source.trim();
       const slide: Slide = { source: src, label: cameraLabel(src), mediaURL: data.url, lane: laneOut };
       setOutputType(laneOut);
       setSlides((prev) => {
@@ -214,12 +235,16 @@ export function Scenario() {
     setError("");
     try {
       const src = (active?.source || source).trim();
-      const res = await fetch(`${origin}/stream/stop`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: src, output_type: active?.lane ?? outputType }),
-      });
-      if (!res.ok) throw new Error(await apiError(res));
+      const laneOut = active?.lane ?? outputType;
+      const lanes: (6 | 7)[] = laneOut === 7 && !isPtzDemoSource(src) ? [6, 7] : [laneOut];
+      for (const out of lanes) {
+        const res = await fetch(`${origin}/stream/stop`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: src, output_type: out }),
+        });
+        if (!res.ok) throw new Error(await apiError(res));
+      }
       setSlides((prev) => {
         const next = prev.filter((item) => item.source !== src);
         setSlideAt((at) => Math.max(0, Math.min(at, next.length - 1)));
@@ -246,7 +271,14 @@ export function Scenario() {
         </p>
         <label>
           آدرس منبع
-          <input value={source} onChange={(event) => setSource(event.target.value)} spellCheck={false} />
+          <input
+            value={source}
+            onChange={(event) => {
+              pickedSource.current = true;
+              setSource(event.target.value);
+            }}
+            spellCheck={false}
+          />
         </label>
         <p className="world-hint">
           دوربین PTZ فقط روی WebRTC (کپی مستقیم H.264) پخش می‌شود. جوی‌استیک و ترمینال JSON فقط برای «دوربین PTZ (ONVIF)» است. اول{" "}
@@ -265,6 +297,7 @@ export function Scenario() {
               disabled={busy}
               aria-pressed={source === cam.source}
               onClick={() => {
+                pickedSource.current = true;
                 setSource(cam.source);
                 if (isPtzDemoSource(cam.source)) setOutputType(7);
               }}
@@ -322,6 +355,7 @@ export function Scenario() {
                   outputType: slide.lane,
                   active: index === Math.min(slideAt, slides.length - 1),
                   baselineWebRTC: isPtzDemoSource(slide.source),
+                  hlsFallback: slide.lane === 7 && !isPtzDemoSource(slide.source),
                 };
               })}
               playerURL={playerURL}

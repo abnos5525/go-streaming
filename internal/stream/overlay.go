@@ -41,21 +41,34 @@ func OverlayByID(id string) (Overlay, bool) { return OverlayByIDLag(id, -1) }
 // lag < 0 means auto (playlist estimate). lag == 0 is the latest AI frame.
 // The play page should pass the player's measured latency, not a guess.
 func OverlayByIDLag(id string, lagMS int64) (Overlay, bool) {
-	mu.Lock()
+	return overlayByIDLag(id, lagMS, true)
+}
+
+// OverlayCompact is the datachannel overlay: latest boxes only, no Frames.
+// WebRTC viewers get every update over the data channel; shipping 80 samples
+// per 100ms JSON message wasted bandwidth on mobile links.
+func OverlayCompact(id string) (Overlay, bool) {
+	return overlayByIDLag(id, 0, false)
+}
+
+func overlayByIDLag(id string, lagMS int64, withFrames bool) (Overlay, bool) {
+	mu.RLock()
 	s := sessByID(id)
 	if s == nil {
-		mu.Unlock()
+		mu.RUnlock()
 		return Overlay{}, false
 	}
 	if lagMS < 0 {
 		lagMS = s.laneLag()
 	}
 	o := overlayFromMeta(s.id, Meta{Tracks: s.tracks, AI: s.delayedAI(lagMS)})
-	// 4s still covers the LL-HLS hold. 80 samples keeps a frame near the
-	// picture; 32 spread across 4s made Hold land on an older box.
-	o.Frames = overlayFrames(s.buf, 4000, 80)
+	if withFrames {
+		// 4s still covers the LL-HLS hold. 80 samples keeps a frame near the
+		// picture; 32 spread across 4s made Hold land on an older box.
+		o.Frames = overlayFrames(s.buf, 4000, 80)
+	}
 	o.OffsetMS = aiOffsetMS()
-	mu.Unlock()
+	mu.RUnlock()
 	return o, true
 }
 

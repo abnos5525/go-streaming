@@ -1,4 +1,4 @@
-// sniff.go taps the multicast socket: every datagram is inspected for
+﻿// sniff.go taps the multicast socket: every datagram is inspected for
 // in-band AI (raw JSON, payload JSON, SEI NALs, header extensions) and
 // video packets are fanned out to the active lane. SPS/PPS are harvested for the SDP.
 package stream
@@ -25,7 +25,7 @@ func (s *session) setFrame(f *ai.AIFrame) {
 
 // setFrameFrom queues AI off the sniff goroutine. Live cameras send AI as
 // raw-json datagrams on the same socket as video; pushAI under mu on that
-// hot path delayed the next UDP Read (loss → Chrome freeze).
+// hot path delayed the next UDP Read (loss â†’ Chrome freeze).
 func (s *session) setFrameFrom(via string, f *ai.AIFrame) {
 	if f == nil {
 		return
@@ -218,14 +218,16 @@ func (s *session) handlePacket(pkt []byte, fu *[]byte) bool {
 	return true
 }
 
+const rtcQSize = 8192 // sniff -> drainRTC; brief VPN bursts must not drop RTP
+
 // fanout sends one video RTP packet to every live lane.
-// WebRTC gets the source packet. LL-HLS depayloads into gohlslib AUs.
-// The HLS send stays under mu so detachLLLocked cannot close llCh between
-// the snapshot and the send (send-on-closed panic kills sniff).
+// WebRTC gets the source packet via rtcQ; LL-HLS depayloads into gohlslib AUs.
+// RLock keeps detachLLLocked/detachRTCLocked (write lock) from closing a
+// channel while a snapshot send is in flight, without serializing sniff.
 func (s *session) fanout(pkt []byte, _ *net.UDPConn) {
-	mu.Lock()
-	hub := s.rtcHub
-	if ch := s.llCh; ch != nil {
+	mu.RLock()
+	hub, q, ch := s.rtcHub, s.rtcQ, s.llCh
+	if ch != nil {
 		p := append([]byte(nil), pkt...)
 		select {
 		case ch <- p:
@@ -233,7 +235,35 @@ func (s *session) fanout(pkt []byte, _ *net.UDPConn) {
 			s.llNeedIDR.Store(true)
 		}
 	}
-	mu.Unlock()
+	if q != nil {
+		p := append([]byte(nil), pkt...)
+		select {
+		case q <- p:
+		default:
+			s.rtcGap.Store(true) // drainRTC replays cached IDR on the next packet
+		}
+	}
+	mu.RUnlock()
+	if q == nil && hub != nil {
+		hub.Feed(pkt)
+	}
+}
+
+// feedRTC routes RTP from the remux tap through the same queue as fanout.
+func (s *session) feedRTC(pkt []byte) {
+	mu.RLock()
+	q, hub := s.rtcQ, s.rtcHub
+	if q != nil {
+		p := append([]byte(nil), pkt...)
+		select {
+		case q <- p:
+		default:
+			s.rtcGap.Store(true)
+		}
+		mu.RUnlock()
+		return
+	}
+	mu.RUnlock()
 	if hub != nil {
 		hub.Feed(pkt)
 	}
@@ -275,37 +305,40 @@ func (s *session) learnRTCVideoParams(nals [][]byte) {
 // base64 + rewrite in.sdp (relay decoder needs sprop-parameter-sets).
 func (s *session) learnVideoParams(nals [][]byte) {
 	mu.Lock()
+	var changed bool
 	for _, n := range nals {
 		if len(n) < 2 {
 			continue
 		}
 		switch n[0] & 0x1f {
 		case 7:
-			if s.spsNAL == nil {
+			if !bytes.Equal(s.spsNAL, n) {
 				s.spsNAL = append([]byte(nil), n...)
 				s.stampSizeFromSPSLocked(n)
-				if s.mc != nil {
-					s.refreshRTCCodecLocked()
-				}
+				changed = true
 			}
 		case 8:
-			if s.ppsNAL == nil {
+			if !bytes.Equal(s.ppsNAL, n) {
 				s.ppsNAL = append([]byte(nil), n...)
-				if s.mc != nil {
-					s.refreshRTCCodecLocked()
-				}
+				changed = true
 			}
 		}
 	}
-	needSDP := s.spsNAL != nil && s.ppsNAL != nil && s.spsB64 == ""
+	var needSDP bool
 	var spsB64, ppsB64, id string
-	if needSDP {
+	if changed && s.spsNAL != nil && s.ppsNAL != nil {
 		enc := func(full []byte) string {
 			return strings.TrimRight(base64.StdEncoding.EncodeToString(full[1:]), "=")
 		}
-		s.spsB64 = enc(s.spsNAL)
-		s.ppsB64 = enc(s.ppsNAL)
-		spsB64, ppsB64, id = s.spsB64, s.ppsB64, s.id
+		ns, np := enc(s.spsNAL), enc(s.ppsNAL)
+		if ns != s.spsB64 || np != s.ppsB64 {
+			s.spsB64, s.ppsB64 = ns, np
+			needSDP = true
+			spsB64, ppsB64, id = ns, np, s.id
+		}
+		if s.mc != nil {
+			s.refreshRTCCodecLocked()
+		}
 	}
 	mu.Unlock()
 	if !needSDP {

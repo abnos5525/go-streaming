@@ -17,7 +17,7 @@ import (
 // Shared 90 kHz media clock (HLS PTS + WebRTC RTP ts).
 const (
 	Frame90k = 3600  // 40ms at 90 kHz (25 fps)
-	Jump90k  = 18000 // 200ms — a larger RTP gap makes Chrome hold currentTime
+	Jump90k  = 90000 // 1s — a larger RTP gap makes Chrome hold currentTime
 )
 
 // SDP describes the local relay (or source) as an H264 RTP session.
@@ -65,6 +65,7 @@ func vpnIface(name string) bool {
 		"wireguard", "wintun", "tun", "tap", "openvpn", "nordlynx", "nordvpn",
 		"zerotier", "tailscale", "cisco", "anyconnect", "proton", "mullvad",
 		"softether", "pptp", "l2tp", "ppp", "tunnel", "vpn",
+		"vethernet", "hyper-v", "docker", "kerio",
 	} {
 		if strings.Contains(n, needle) {
 			return true

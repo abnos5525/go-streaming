@@ -39,8 +39,17 @@ func TestGSTRTPCmd(t *testing.T) {
 	}
 }
 
+func TestGSTBallFeedI420(t *testing.T) {
+	s := strings.Join(gstBallFeedCmd("127.0.0.1", localDemoPort).Args, " ")
+	for _, want := range []string{"videotestsrc", "videoconvert", "video/x-raw,format=I420", "x264enc", "key-int-max=25"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("ball feed missing %q: %s", want, s)
+		}
+	}
+}
+
 func TestKeepRunRebuildsForWebRTC(t *testing.T) {
-	s := &session{gen: 1, wantLL: true}
+	s := &session{gen: 1, wantLL: true, remuxLL: true}
 	if !s.keepRun(1, 0) {
 		t.Fatal("hls-only ingest must keep running")
 	}
@@ -51,6 +60,37 @@ func TestKeepRunRebuildsForWebRTC(t *testing.T) {
 	s.remuxRTC = true
 	if !s.keepRun(1, 0) {
 		t.Fatal("dual ingest must stay up")
+	}
+	r := &session{gen: 1, wantRTC: true, remuxRTC: true}
+	if !r.keepRun(1, 0) {
+		t.Fatal("rtc-only ingest must keep running")
+	}
+	r.wantLL = true
+	if r.keepRun(1, 0) {
+		t.Fatal("rtc ingest must restart once hls is wanted")
+	}
+	r.remuxLL = true
+	if !r.keepRun(1, 0) {
+		t.Fatal("both lanes in one remux must stay up")
+	}
+}
+
+func TestKeepRunKeepsLocalDemoFeed(t *testing.T) {
+	s := &session{gen: 1, running: true, wantLL: true}
+	if !s.keepRun(1, -1) {
+		t.Fatal("local demo feed must stay up in HLS-only mode")
+	}
+	s.wantRTC = true
+	if !s.keepRun(1, -1) {
+		t.Fatal("local demo feed must stay up when WebRTC lane starts")
+	}
+	s.wantLL = false
+	if !s.keepRun(1, -1) {
+		t.Fatal("local demo feed must stay up in WebRTC-only mode")
+	}
+	s.running = false
+	if s.keepRun(1, -1) {
+		t.Fatal("local demo feed must stop with the session")
 	}
 }
 

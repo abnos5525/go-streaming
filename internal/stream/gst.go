@@ -37,6 +37,7 @@ func gstBallFeedCmd(host, port string) *exec.Cmd {
 		"-q", "-e",
 		"videotestsrc", "is-live=true", "pattern=ball",
 		"!", "video/x-raw,width=640,height=360,framerate=25/1",
+		"!", "videoconvert", "!", "video/x-raw,format=I420",
 		"!", "x264enc", "tune=zerolatency", "bitrate=800", "speed-preset=ultrafast", "key-int-max=25",
 		"!", "rtph264pay", "pt=96", "config-interval=1",
 		"!", "udpsink", "host=" + host, "port=" + port, "sync=false", "async=false",

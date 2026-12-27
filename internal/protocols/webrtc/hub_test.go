@@ -250,10 +250,11 @@ func TestMapTSClampsGOPJump(t *testing.T) {
 	if g := h.mapTS(1000 + srp.Frame90k); g != 1000+srp.Frame90k {
 		t.Fatalf("frame %d", g)
 	}
-	if g := h.mapTS(1000 + srp.Frame90k + 45000); g != 1000+2*srp.Frame90k {
-		t.Fatalf("500ms gap must not stall Chrome, got %d", g)
+	// A sub-1s gap passes through (B-frame reorder and short stalls).
+	if g := h.mapTS(1000 + srp.Frame90k + 45000); g != 1000+srp.Frame90k+45000 {
+		t.Fatalf("500ms gap must pass through, got %d", g)
 	}
-	if g := h.mapTS(1000 + srp.Frame90k + 45000 + 180000); g != 1000+3*srp.Frame90k {
+	if g := h.mapTS(1000 + srp.Frame90k + 45000 + 180000); g != 1000+srp.Frame90k+45000+srp.Frame90k {
 		t.Fatalf("2s reset %d", g)
 	}
 	h2 := &Hub{}
@@ -618,6 +619,52 @@ func TestFeedSkipsArmingViewer(t *testing.T) {
 	if out.seq <= before {
 		t.Fatal("after arming clears, live must resume")
 	}
+}
+
+func TestCacheIDRMarkerlessFUA(t *testing.T) {
+	hub, err := NewHub(pion.RTPCodecCapability{MimeType: pion.MimeTypeH264, ClockRate: 90000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.SetParams([]byte{0x67, 0x4d, 0x00, 0x29}, []byte{0x68, 0xee, 0x3c, 0x80})
+	hub.Feed(rtpPkt([]byte{0x7c, 0x85, 0xaa}))
+	if hub.HasIDR() {
+		t.Fatal("FU-A start alone must not complete the cached IDR")
+	}
+	hub.Feed(rtpPkt([]byte{0x7c, 0x45, 0xbb}))
+	if !hub.HasIDR() {
+		t.Fatal("markerless FU-A end must complete the cached IDR")
+	}
+}
+
+func TestGapReplaysCachedIDRImmediately(t *testing.T) {
+	cap := pion.RTPCodecCapability{MimeType: pion.MimeTypeH264, ClockRate: 90000}
+	hub, err := NewHub(cap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.SetParams([]byte{0x67, 0x4d, 0x00, 0x29}, []byte{0x68, 0xee, 0x3c, 0x80})
+	hub.Feed(rtpPkt([]byte{0x65, 0x88}))
+	pc, err := NewPeerConnection(cap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	out, err := hub.Attach(pc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.Arm(out)
+	before := out.seq
+	hub.Gap()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if out.seq > before && !out.needKey.Load() && !out.arming {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("Gap must replay cached IDR without waiting for the next GOP: seq %d -> %d needKey=%v", before, out.seq, out.needKey.Load())
 }
 
 func TestStapPacketStripsExtension(t *testing.T) {

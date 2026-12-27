@@ -47,7 +47,7 @@ export function resumeHlsPane(video: HTMLVideoElement) {
 export type ICEGuard = { dispose: () => void };
 
 /** Treat long ICE disconnected like failed — common with VPN. */
-export function watchIceFlap(pc: RTCPeerConnection, onFlap: () => void, disconnectedMs = 2500): ICEGuard {
+export function watchIceFlap(pc: RTCPeerConnection, onFlap: () => void, disconnectedMs = 5000): ICEGuard {
   let discAt = 0;
   const bump = () => {
     if (pc.iceConnectionState === "disconnected") {
@@ -90,7 +90,12 @@ function inboundVideoBytes(stats: RTCStatsReport): number {
 }
 
 /** Match embedded /play rtcPage stall thresholds (bytes + clock, not LL-HLS). */
-export function watchRtcPlayback(pc: RTCPeerConnection, video: HTMLVideoElement, closed: () => boolean): Promise<void> {
+export function watchRtcPlayback(
+  pc: RTCPeerConnection,
+  video: HTMLVideoElement,
+  closed: () => boolean,
+  blackMs = 15000,
+): Promise<void> {
   return new Promise((_live, reject) => {
     let lastBytes = 0;
     let byteStall = 0;
@@ -109,7 +114,7 @@ export function watchRtcPlayback(pc: RTCPeerConnection, video: HTMLVideoElement,
     const ice = watchIceFlap(pc, () => fail("lost"));
     const black = window.setTimeout(() => {
       if (video.videoWidth === 0) fail("no video");
-    }, 15000);
+    }, blackMs);
     const statsTimer = window.setInterval(() => {
       if (closed() || video.videoWidth === 0) return;
       void pc.getStats().then((stats) => {
@@ -126,7 +131,7 @@ export function watchRtcPlayback(pc: RTCPeerConnection, video: HTMLVideoElement,
     const ctTimer = window.setInterval(() => {
       if (closed() || video.videoWidth === 0) return;
       if (video.currentTime === lastT) {
-        if (++ctStall >= 4) fail("frozen");
+        if (++ctStall >= 8) fail("frozen");
       } else {
         ctStall = 0;
       }

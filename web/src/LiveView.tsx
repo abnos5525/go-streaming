@@ -10,11 +10,13 @@ export function LiveView({
   mediaURL,
   outputType,
   baselineWebRTC = false,
+  hlsFallback = false,
 }: {
   origin: string;
   mediaURL: string;
   outputType: 6 | 7;
   baselineWebRTC?: boolean;
+  hlsFallback?: boolean;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
@@ -27,44 +29,72 @@ export function LiveView({
       video.muted = true;
       void video.play().catch(() => undefined);
     };
-    arm();
-    if (outputType === 6) {
-      if (Hls.isSupported()) {
-        const player = new Hls(hlsLiveConfig());
-        hlsRef.current = player;
-        player.loadSource(mediaURL);
-        player.attachMedia(video);
-        player.on(Hls.Events.MANIFEST_PARSED, arm);
-        player.on(Hls.Events.ERROR, (_, data) => onHlsFatal(player, video, data));
-        const wake = window.setInterval(() => {
-          if (!video.paused) return;
-          arm();
-        }, 2000);
-        return () => {
-          hlsRef.current = null;
-          window.clearInterval(wake);
-          player.destroy();
-        };
+    const clearVideo = () => {
+      video.pause();
+      resetRtcMedia(video, null);
+      video.removeAttribute("src");
+      try {
+        video.load();
+      } catch {
+        /* ignore */
       }
-      video.src = mediaURL;
-      arm();
-      return;
+    };
+    arm();
+    const attachHls = (src: string) => {
+      if (!Hls.isSupported()) {
+        video.src = src;
+        arm();
+        return clearVideo;
+      }
+      const player = new Hls(hlsLiveConfig());
+      hlsRef.current = player;
+      player.loadSource(src);
+      player.attachMedia(video);
+      player.on(Hls.Events.MANIFEST_PARSED, arm);
+      player.on(Hls.Events.ERROR, (_, data) => onHlsFatal(player, video, data));
+      const wake = window.setInterval(() => {
+        if (!video.paused) return;
+        arm();
+      }, 2000);
+      return () => {
+        if (hlsRef.current === player) hlsRef.current = null;
+        window.clearInterval(wake);
+        player.destroy();
+        clearVideo();
+      };
+    };
+    if (outputType === 6) {
+      return attachHls(mediaURL);
     }
 
     let closed = false;
     let pc: RTCPeerConnection | null = null;
+    let stopHls: (() => void) | null = null;
     let retryMs = 400;
+    const fallbackURL = hlsFallback ? `${origin}/hls/${id}/index.m3u8` : "";
     const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
     const wake = window.setInterval(() => {
       if (closed || !video.paused) return;
       arm();
     }, 2000);
+    const switchToHls = () => {
+      if (closed || !fallbackURL || stopHls) return false;
+      resetRtcMedia(video, pc);
+      pc = null;
+      stopHls = attachHls(fallbackURL);
+      return true;
+    };
     void (async () => {
-      while (!closed) {
-        if (!(await webrtcReady(origin, id, () => closed))) return;
+      while (!closed && !stopHls) {
+        const ready = await webrtcReady(origin, id, () => closed || Boolean(stopHls), fallbackURL ? 5000 : 0);
+        if (closed || stopHls) return;
+        if (!ready) {
+          if (switchToHls()) return;
+          continue;
+        }
         pc?.close();
         const viewers = await fetch(`${origin}/webrtc/${id}/viewers`, { method: "POST" });
-        if (closed) return;
+        if (closed || stopHls) return;
         if (!viewers.ok) {
           await sleep(retryMs);
           retryMs = Math.min(2000, retryMs + 200);
@@ -94,13 +124,15 @@ export function LiveView({
         try {
           const raw = await pc.createOffer();
           const offered = { type: raw.type, sdp: forcePacketMode1(raw.sdp ?? "") };
+          const iceWait = waitForICE(pc, fallbackURL ? 600 : undefined);
           try {
             await pc.setLocalDescription(offered);
           } catch {
             await pc.setLocalDescription(raw);
           }
-          await waitForICE(pc);
-          if (closed || !pc.localDescription) return;
+          const gathered = await iceWait;
+          if (closed || stopHls || !pc.localDescription) return;
+          if (!gathered && switchToHls()) return;
           const offerURL = slot.offer.startsWith("http") ? slot.offer : `${origin}${slot.offer}`;
           const sdp = scrubOfferSdp(pc.localDescription.sdp);
           const answer = await fetch(offerURL, {
@@ -108,21 +140,24 @@ export function LiveView({
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ sdp, type: pc.localDescription.type }),
           });
-          if (!answer.ok || closed) {
+          if (!answer.ok || closed || stopHls) {
             await sleep(400);
             continue;
           }
           await pc.setRemoteDescription(await answer.json());
           arm();
-          await waitRTCConnected(pc, () => closed);
-          if (closed) return;
+          await waitRTCConnected(pc, () => closed || Boolean(stopHls), fallbackURL ? 4000 : 12000);
+          if (closed || stopHls) return;
           try {
-            await watchRtcPlayback(pc, video, () => closed);
+            await watchRtcPlayback(pc, video, () => closed || Boolean(stopHls), fallbackURL ? 4000 : 15000);
           } catch {
+            if (switchToHls()) return;
             resetRtcMedia(video, pc, false);
             pc = null;
           }
         } catch {
+          if (closed || stopHls) return;
+          if (switchToHls()) return;
           resetRtcMedia(video, pc, false);
           pc = null;
           await sleep(retryMs);
@@ -133,9 +168,14 @@ export function LiveView({
     return () => {
       closed = true;
       window.clearInterval(wake);
-      pc?.close();
+      if (stopHls) {
+        stopHls();
+        stopHls = null;
+      }
+      resetRtcMedia(video, pc);
+      pc = null;
     };
-  }, [id, mediaURL, origin, outputType, baselineWebRTC]);
+  }, [id, mediaURL, origin, outputType, baselineWebRTC, hlsFallback]);
 
   return <video ref={videoRef} className="live" autoPlay playsInline muted controls />;
 }
@@ -195,36 +235,34 @@ function loopbackIce(): RTCIceServer[] {
   return [];
 }
 
-function waitForICE(pc: RTCPeerConnection) {
-  const cap = firefoxUA() && isLoopbackOrigin() ? 5000 : 800;
-  return Promise.race([
-    new Promise<void>((resolve) => {
-      if (pc.iceGatheringState === "complete") return resolve();
-      const done = () => {
-        if (pc.iceGatheringState === "complete") {
-          pc.removeEventListener("icegatheringstatechange", done);
-          resolve();
-        }
-      };
-      pc.addEventListener("icegatheringstatechange", done);
-    }),
-    new Promise<void>((resolve) => {
-      const hit = (event: Event) => {
-        const candidate = (event as RTCPeerConnectionIceEvent).candidate?.candidate ?? "";
-        const host = candidate.includes("typ host");
-        const usable = host && (firefoxUA() || !candidate.includes(".local"));
-        if (usable) {
-          pc.removeEventListener("icecandidate", hit);
-          resolve();
-        }
-      };
-      pc.addEventListener("icecandidate", hit);
-    }),
-    new Promise<void>((resolve) => window.setTimeout(resolve, cap)),
-  ]);
+function waitForICE(pc: RTCPeerConnection, capMs?: number) {
+  const cap = capMs ?? (firefoxUA() && isLoopbackOrigin() ? 5000 : 800);
+  return new Promise<boolean>((resolve) => {
+    let done = false;
+    const finish = (ok: boolean) => {
+      if (done) return;
+      done = true;
+      pc.removeEventListener("icecandidate", onCandidate);
+      pc.removeEventListener("icegatheringstatechange", onGather);
+      window.clearTimeout(timer);
+      resolve(ok);
+    };
+    const onGather = () => {
+      if (pc.iceGatheringState === "complete") finish(false);
+    };
+    const onCandidate = (event: Event) => {
+      const candidate = (event as RTCPeerConnectionIceEvent).candidate?.candidate ?? "";
+      if (candidate.includes("typ host")) finish(true);
+    };
+    const timer = window.setTimeout(() => finish(false), cap);
+    pc.addEventListener("icecandidate", onCandidate);
+    pc.addEventListener("icegatheringstatechange", onGather);
+    if (pc.iceGatheringState === "complete") finish(false);
+  });
 }
 
-async function webrtcReady(origin: string, id: string, closed: () => boolean) {
+async function webrtcReady(origin: string, id: string, closed: () => boolean, timeoutMs = 0) {
+  const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : 0;
   while (!closed()) {
     try {
       const res = await fetch(`${origin}/stream/meta/${id}`);
@@ -235,15 +273,16 @@ async function webrtcReady(origin: string, id: string, closed: () => boolean) {
     } catch {
       /* meta while the lane is still arming */
     }
-    await new Promise((resolve) => window.setTimeout(resolve, 250));
+    if (deadline && Date.now() >= deadline) return false;
+    await new Promise((resolve) => window.setTimeout(resolve, 100));
   }
   return false;
 }
 
-async function waitRTCConnected(pc: RTCPeerConnection, closed: () => boolean) {
+async function waitRTCConnected(pc: RTCPeerConnection, closed: () => boolean, timeoutMs = 12000) {
   if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") return;
   await new Promise<void>((resolve, reject) => {
-    const timer = window.setTimeout(() => reject(new Error("ice timeout")), 12000);
+    const timer = window.setTimeout(() => reject(new Error("ice timeout")), timeoutMs);
     const done = () => {
       if (closed()) {
         window.clearTimeout(timer);
@@ -276,12 +315,10 @@ function forcePacketMode1(sdp: string) {
 
 function scrubOfferSdp(sdp: string) {
   const fixed = forcePacketMode1(sdp);
-  const keepMdns = firefoxUA() && isLoopbackOrigin();
   return fixed
     .split(/\r?\n/)
     .filter((line) => {
       if (!line.startsWith("a=candidate:")) return true;
-      if (!keepMdns && line.includes(".local")) return false;
       if (/\s169\.254\./.test(line)) return false;
       if (/\s172\.(1[6-9]|2\d|3[01])\./.test(line)) return false;
       return true;

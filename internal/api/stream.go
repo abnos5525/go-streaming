@@ -174,6 +174,28 @@ func rtcPage(id string) string {
 const feedOv = startTracker('v', 'o', '` + id + `');
 const s = document.getElementById('s');
 const v = document.getElementById('v');
+function waitHostIce(pc, ms) {
+  return new Promise(res => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      pc.removeEventListener('icecandidate', onCand);
+      pc.removeEventListener('icegatheringstatechange', onGather);
+      clearTimeout(timer);
+      res();
+    };
+    const onCand = ev => {
+      const c = ev.candidate && ev.candidate.candidate;
+      if (c && c.indexOf('typ host') >= 0) finish();
+    };
+    const onGather = () => { if (pc.iceGatheringState === 'complete') finish(); };
+    const timer = setTimeout(finish, ms);
+    pc.addEventListener('icecandidate', onCand);
+    pc.addEventListener('icegatheringstatechange', onGather);
+    if (pc.iceGatheringState === 'complete') finish();
+  });
+}
 async function startRTC() {
   let pc = null;
   for (;;) {
@@ -184,7 +206,7 @@ async function startRTC() {
       const vr = await fetch('/webrtc/` + id + `/viewers', {method:'POST'});
       if (!vr.ok) throw new Error('viewer ' + vr.status);
       const slot = await vr.json();
-      const ff = /Firefox\\//i.test(navigator.userAgent);
+      const ff = /Firefox\//i.test(navigator.userAgent);
       const local = location.hostname === '127.0.0.1' || location.hostname === 'localhost' || location.hostname === '[::1]';
       const iceServers = local ? [{urls: 'stun:stun.services.mozilla.com:3478'}] : [];
       pc = new RTCPeerConnection({iceServers});
@@ -216,27 +238,19 @@ async function startRTC() {
           tr.setCodecPreferences(pref);
         }
       } catch (x) {}
-      await pc.setLocalDescription(await pc.createOffer());
       const gatherMs = ff && local ? 5000 : 800;
-      await Promise.race([
-        new Promise(res => {
-          if (pc.iceGatheringState === 'complete') return res();
-          pc.addEventListener('icegatheringstatechange', function h() {
-            if (pc.iceGatheringState === 'complete') { pc.removeEventListener('icegatheringstatechange', h); res(); }
-          });
-        }),
-        new Promise(res => {
-          pc.addEventListener('icecandidate', function h(ev) {
-            const c = ev.candidate && ev.candidate.candidate;
-            if (c && c.indexOf('typ host') >= 0 && (ff || c.indexOf('.local') < 0)) { pc.removeEventListener('icecandidate', h); res(); }
-          });
-        }),
-        new Promise(r => setTimeout(r, gatherMs))
-      ]);
+      const offer = await pc.createOffer();
+      const iceWait = waitHostIce(pc, gatherMs);
+      try {
+        await pc.setLocalDescription(offer);
+      } catch (x) {
+        pc.close();
+        throw x;
+      }
+      await iceWait;
       let offerSdp = pc.localDescription.sdp.replaceAll('packetization-mode=0', 'packetization-mode=1');
       offerSdp = offerSdp.split(/\r?\n/).filter(l => {
         if (!l.startsWith('a=candidate:')) return true;
-        if (!ff && l.indexOf('.local') >= 0) return false;
         if (/\s169\.254\./.test(l)) return false;
         if (/\s172\.(1[6-9]|2\d|3[01])\./.test(l)) return false;
         return true;
@@ -262,7 +276,7 @@ async function startRTC() {
         const black = setTimeout(() => {
           if (v.videoWidth === 0) rej(new Error('no video'));
         }, 15000);
-        let lastT = v.currentTime, stuck = 0, discAt = 0, lastBytes = 0, byteStall = 0;
+        let lastT = v.currentTime, stuckAt = 0, discAt = 0, lastBytes = 0, byteStall = 0;
         const bail = (why) => { clearInterval(freeze); clearInterval(stats); clearTimeout(black); pc.removeEventListener('connectionstatechange', onConn); pc.removeEventListener('iceconnectionstatechange', onIce); rej(new Error(why)); };
         const stats = setInterval(() => {
           if (v.videoWidth === 0) return;
@@ -276,13 +290,14 @@ async function startRTC() {
         const freeze = setInterval(() => {
           if (v.videoWidth === 0) return;
           if (v.currentTime === lastT) {
-            if (++stuck >= 4) bail('frozen');
-          } else { stuck = 0; lastT = v.currentTime; }
+            if (!stuckAt) stuckAt = Date.now();
+            else if (Date.now() - stuckAt >= 3000) bail('frozen');
+          } else { stuckAt = 0; lastT = v.currentTime; }
         }, 400);
         const onIce = () => {
           if (pc.iceConnectionState === 'disconnected') {
             if (!discAt) discAt = Date.now();
-            else if (Date.now() - discAt > 1200) bail('lost');
+            else if (Date.now() - discAt > 5000) bail('lost');
             return;
           }
           discAt = 0;

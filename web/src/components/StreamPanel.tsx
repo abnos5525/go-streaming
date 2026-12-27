@@ -7,6 +7,7 @@ export type SlidePane = {
   outputType: 6 | 7;
   active: boolean;
   baselineWebRTC?: boolean;
+  hlsFallback?: boolean;
 };
 
 type StreamPanelProps = {
@@ -46,6 +47,7 @@ export function StreamPanel({
                     mediaURL={pane.mediaURL}
                     outputType={pane.outputType}
                     baselineWebRTC={pane.baselineWebRTC}
+                    hlsFallback={pane.hlsFallback}
                   />
                 </div>
               ))

@@ -2,7 +2,7 @@
 hello.exe
 server.log
 server.err
-hls/
+/hls/
 
 .cursor/
 web/node_modules/

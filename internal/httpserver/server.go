@@ -13,7 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const Version = "0.1.0"
+const Version = "0.0.22"
 
 // cors lets a browser SPA on another origin call public stream APIs
 // (POST /stream/start, overlay poll, HLS, WebRTC offer).

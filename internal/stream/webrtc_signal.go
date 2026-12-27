@@ -335,9 +335,22 @@ func answerRTC(id, viewerID, label string, dcID uint16, offer webrtc.SessionDesc
 	hub.AddPC(pc)
 	mu.Unlock()
 	var once, tear sync.Once
+	var discMu sync.Mutex
+	var discTimer *time.Timer
+	var discGen uint64
+	stopDisc := func() {
+		discMu.Lock()
+		discGen++
+		if discTimer != nil {
+			discTimer.Stop()
+			discTimer = nil
+		}
+		discMu.Unlock()
+	}
 	tearDown := func() {
 		tear.Do(func() {
 			halt()
+			stopDisc()
 			mu.Lock()
 			if h := s.rtcHub; h != nil {
 				h.RemovePC(pc)
@@ -353,12 +366,31 @@ func answerRTC(id, viewerID, label string, dcID uint16, offer webrtc.SessionDesc
 		})
 	}
 	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
-		if st == webrtc.PeerConnectionStateConnected {
+		switch st {
+		case webrtc.PeerConnectionStateConnected:
+			stopDisc()
 			once.Do(func() { go hub.Arm(out) })
-			return
-		}
-		// Do nothing on Disconnected — Chrome flaps and recovers (soft ICE).
-		if st == webrtc.PeerConnectionStateClosed || st == webrtc.PeerConnectionStateFailed {
+		case webrtc.PeerConnectionStateDisconnected:
+			// VPN flaps recover; only a 5s disconnect is a dead viewer.
+			discMu.Lock()
+			if discTimer == nil {
+				discGen++
+				gen := discGen
+				discTimer = time.AfterFunc(5*time.Second, func() {
+					discMu.Lock()
+					if discGen != gen {
+						discMu.Unlock()
+						return
+					}
+					discTimer = nil
+					discMu.Unlock()
+					if pc.ConnectionState() == webrtc.PeerConnectionStateDisconnected {
+						tearDown()
+					}
+				})
+			}
+			discMu.Unlock()
+		case webrtc.PeerConnectionStateClosed, webrtc.PeerConnectionStateFailed:
 			tearDown()
 		}
 	})
@@ -383,7 +415,7 @@ func pushOverlay(id string, dc *webrtc.DataChannel, stop <-chan struct{}) {
 		if dc.ReadyState() != webrtc.DataChannelStateOpen {
 			return dc.ReadyState() != webrtc.DataChannelStateClosed
 		}
-		o, ok := OverlayByIDLag(id, 0)
+		o, ok := OverlayCompact(id)
 		if !ok {
 			return true
 		}
@@ -415,10 +447,26 @@ func pushOverlay(id string, dc *webrtc.DataChannel, stop <-chan struct{}) {
 }
 
 func (s *session) detachRTCLocked() *rtc.Hub {
+	if s.rtcQ != nil {
+		close(s.rtcQ)
+		s.rtcQ = nil
+		s.rtcGap.Store(false)
+	}
 	h := s.rtcHub
 	s.rtcHub = nil
 	s.viewers = nil
 	return h
+}
+
+// drainRTC feeds the WebRTC hub off sniff. A queue drop marks a gap; the next
+// packet replays the cached IDR so Chrome does not stay frozen until the GOP.
+func (s *session) drainRTC(q <-chan []byte, hub *rtc.Hub) {
+	for pkt := range q {
+		if s.rtcGap.Swap(false) {
+			hub.Gap()
+		}
+		hub.Feed(pkt)
+	}
 }
 
 func closeRTC(h *rtc.Hub) {
@@ -453,12 +501,6 @@ func (s *session) pumpRTP(my int, conn net.PacketConn, _ *rtc.Hub) {
 		if ok && pt == 96 {
 			s.learnRTCVideoParams(rtp.Unpack(payload, &fu))
 		}
-		mu.Lock()
-		hub := s.rtcHub
-		mu.Unlock()
-		if hub == nil {
-			continue
-		}
-		hub.Feed(buf[:n])
+		s.feedRTC(buf[:n])
 	}
 }

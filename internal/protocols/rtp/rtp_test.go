@@ -37,8 +37,9 @@ func TestSDP(t *testing.T) {
 }
 
 func TestVpnIface(t *testing.T) {
-	for _, name := range []string{"WireGuard Tunnel", "OpenVPN TAP-Windows", "NordLynx", "Ethernet 2"} {
-		if vpnIface(name) != (name == "WireGuard Tunnel" || name == "OpenVPN TAP-Windows" || name == "NordLynx") {
+	for _, name := range []string{"WireGuard Tunnel", "OpenVPN TAP-Windows", "NordLynx", "vEthernet (WSL)", "Hyper-V Virtual Ethernet", "Docker Bridge", "Kerio VPN", "Ethernet 2"} {
+		want := name != "Ethernet 2"
+		if vpnIface(name) != want {
 			t.Fatalf("vpnIface(%q)", name)
 		}
 	}

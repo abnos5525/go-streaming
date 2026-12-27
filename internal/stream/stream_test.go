@@ -364,6 +364,39 @@ func TestFanoutDoesNotBlockOnHLS(t *testing.T) {
 	}
 }
 
+func TestFanoutRTCQueueDropMarksGap(t *testing.T) {
+	s := &session{rtcQ: make(chan []byte)} // unbuffered: send drops without a drainRTC
+	hub, err := rtc.NewHub(s.h264Cap())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.rtcHub = hub
+	pkt := make([]byte, 14)
+	pkt[0], pkt[1], pkt[12] = 0x80, 96, 0x61
+	s.fanout(pkt, nil)
+	if !s.rtcGap.Load() {
+		t.Fatal("rtcQ drop must mark rtcGap for the next drainRTC")
+	}
+}
+
+func TestDrainRTCFeedsQueueAndClearsGap(t *testing.T) {
+	s := &session{}
+	hub, err := rtc.NewHub(s.h264Cap())
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := make(chan []byte, 1)
+	pkt := make([]byte, 14)
+	pkt[0], pkt[1], pkt[12] = 0x80, 96, 0x61
+	q <- pkt
+	close(q)
+	s.rtcGap.Store(true)
+	s.drainRTC(q, hub)
+	if hub.Seq() != 1 || s.rtcGap.Load() {
+		t.Fatalf("drainRTC seq=%d gap=%v", hub.Seq(), s.rtcGap.Load())
+	}
+}
+
 func TestFanoutAfterDetachLL(t *testing.T) {
 	s := &session{id: "ffffffffffffffff"}
 	mu.Lock()

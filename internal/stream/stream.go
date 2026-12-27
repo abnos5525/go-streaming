@@ -52,26 +52,30 @@ func hlsSegList() int {
 func aiDelayMS() int64 { return 3 * hls.PartMin.Milliseconds() }
 
 type session struct {
-	url, id, last        string
-	proc                 *os.Process
-	gen                  int
-	running              bool
-	spsB64               string
-	ppsB64               string
-	mp4Proc              *os.Process
-	mp4Hub               *mp4Hub
-	rtcHub               *rtc.Hub
-	tracks               []Track
-	rtpTS                atomic.Uint32
-	delayMS              atomic.Int64
-	buf                  []*ai.AIFrame
-	arr                  []int64 // server arrival ms per buf entry (same order)
-	out                  int     // 6 = LL-HLS, 7 = WebRTC; latest start is /play only
-	wantLL               bool
-	wantRTC              bool
-	remuxRTC             bool // gst process includes the openh264 branch
-	gstRestarts          int  // backoff remux restart after VPN / RTSP flap
-	llRef                int  // Start/Stop per lane; ingest stays while either ref > 0
+	url, id, last string
+	proc          *os.Process
+	gen           int
+	running       bool
+	spsB64        string
+	ppsB64        string
+	mp4Proc       *os.Process
+	mp4Hub        *mp4Hub
+	rtcHub        *rtc.Hub
+	rtcQ          chan []byte // sniff -> drainRTC, 8192 absorbs VPN bursts
+	rtcGap        atomic.Bool // set on rtcQ drop; drainRTC calls hub.Gap
+	remuxRTC      bool        // current gst process has the WebRTC branch
+	remuxLL       bool        // current gst process has the LL-HLS branch
+	tracks        []Track
+	rtpTS         atomic.Uint32
+	delayMS       atomic.Int64
+	buf           []*ai.AIFrame
+	arr           []int64 // server arrival ms per buf entry (same order)
+	out           int     // 6 = LL-HLS, 7 = WebRTC; latest start is /play only
+	wantLL        bool
+	wantRTC       bool
+	// gstRestarts counts remux restarts after VPN / RTSP flap.
+	gstRestarts          int
+	llRef                int // Start/Stop per lane; ingest stays while either ref > 0
 	rtcRef               int
 	ll                   *hls.Hub
 	llReady              atomic.Bool
@@ -119,7 +123,7 @@ type Meta struct {
 }
 
 var (
-	mu       sync.Mutex
+	mu       sync.RWMutex
 	sessions = map[string]*session{}
 )
 
@@ -134,12 +138,12 @@ func ValidID(id string) bool {
 }
 
 func Status() []Meta {
-	mu.Lock()
+	mu.RLock()
 	list := make([]*session, 0, len(sessions))
 	for _, s := range sessions {
 		list = append(list, s)
 	}
-	mu.Unlock()
+	mu.RUnlock()
 	out := make([]Meta, len(list))
 	for i, s := range list {
 		out[i] = s.meta()
@@ -192,8 +196,8 @@ func (s *session) metaLag(want int64) Meta {
 		lag = s.laneLag()
 	}
 	now := time.Now().UnixMilli()
-	mu.Lock()
-	defer mu.Unlock()
+	mu.RLock()
+	defer mu.RUnlock()
 	if want < 0 {
 		s.delayMS.Store(lag)
 	}
@@ -222,9 +226,9 @@ func sessByID(id string) *session {
 }
 
 func ByID(id string) (Meta, bool) {
-	mu.Lock()
+	mu.RLock()
 	s := sessByID(id)
-	mu.Unlock()
+	mu.RUnlock()
 	if s == nil {
 		return Meta{}, false
 	}
@@ -233,9 +237,9 @@ func ByID(id string) (Meta, bool) {
 
 // IngestURL returns the source URL for a live session id (empty if unknown).
 func IngestURL(id string) string {
-	mu.Lock()
+	mu.RLock()
 	s := sessByID(id)
-	mu.Unlock()
+	mu.RUnlock()
 	if s == nil {
 		return ""
 	}
@@ -437,6 +441,9 @@ func (s *session) releaseLaneRef(outputType int) {
 		if s.rtcRef == 0 {
 			s.wantRTC = false
 			s.stopRTCLocked()
+			if s.out == 7 && s.llRef > 0 {
+				s.out = 6
+			}
 		}
 		return
 	}
@@ -446,6 +453,9 @@ func (s *session) releaseLaneRef(outputType int) {
 	if s.llRef == 0 {
 		s.wantLL = false
 		s.stopLLLocked()
+		if s.out == 6 && s.rtcRef > 0 {
+			s.out = 7
+		}
 	}
 }
 
@@ -497,18 +507,20 @@ func (s *session) setLaneLocked(outputType int) error {
 }
 
 func (s *session) ensureRTCLocked() error {
-	if s.rtcHub != nil {
-		sps, pps := s.rtcCodecParams()
-		s.rtcHub.SetParams(sps, pps)
-		return nil
+	if s.rtcHub == nil {
+		hub, err := rtc.NewHub(s.h264Cap())
+		if err != nil {
+			return err
+		}
+		s.rtcHub = hub
 	}
-	hub, err := rtc.NewHub(s.h264Cap())
-	if err != nil {
-		return err
+	if s.rtcQ == nil {
+		q := make(chan []byte, rtcQSize)
+		s.rtcQ = q
+		go s.drainRTC(q, s.rtcHub)
 	}
 	sps, pps := s.rtcCodecParams()
-	hub.SetParams(sps, pps)
-	s.rtcHub = hub
+	s.rtcHub.SetParams(sps, pps)
 	return nil
 }
 
@@ -555,7 +567,7 @@ func (s *session) loop(my int) {
 							s.set("gst-launch-1.0 not in PATH (local demo)")
 							return
 						}
-						s.runFF(my, 0, gstBallFeedCmd(u.Hostname(), u.Port()))
+						s.runFF(my, -1, gstBallFeedCmd(u.Hostname(), u.Port()))
 					}()
 				}
 			}
@@ -608,6 +620,7 @@ func (s *session) shareRemux(my int, in string) {
 		mu.Lock()
 		if s.gen == my {
 			s.remuxRTC = dual || rtcOnly
+			s.remuxLL = dual || !rtcOnly
 		}
 		mu.Unlock()
 		if dual {
@@ -642,6 +655,7 @@ func (s *session) shareRemux(my int, in string) {
 		mu.Lock()
 		if s.gen == my {
 			s.remuxRTC = false
+			s.remuxLL = false
 		}
 		mu.Unlock()
 		if hconn != nil {
@@ -1004,6 +1018,11 @@ func browserPlay(id string) string {
 }
 
 func (s *session) keepRun(my, typ int) bool {
+	if typ < 0 { // local demo feed is not the remux process
+		mu.Lock()
+		defer mu.Unlock()
+		return s.gen == my && s.running && (s.wantLL || s.wantRTC)
+	}
 	if typ != 0 {
 		return s.want(my, typ)
 	}
@@ -1012,8 +1031,8 @@ func (s *session) keepRun(my, typ int) bool {
 	if s.gen != my || (!s.wantLL && !s.wantRTC) {
 		return false
 	}
-	// LL-HLS-only gst has no encoder. WebRTC must rebuild that process.
-	return !s.wantRTC || s.remuxRTC
+	// Rebuild when a newly wanted lane is missing from the current gst process.
+	return (!s.wantLL || s.remuxLL) && (!s.wantRTC || s.remuxRTC)
 }
 
 func runLabel(t int) string {

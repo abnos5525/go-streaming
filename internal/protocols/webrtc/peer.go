@@ -47,7 +47,7 @@ func PrepareOfferSDP(sdp string, loopback bool) string {
 		sdp = mdnsCandidate.ReplaceAllString(sdp, `${1}127.0.0.1${3}`)
 		return filterOfferCandidates(sdp)
 	}
-	return ResolveMDNS(filterOfferCandidates(sdp))
+	return filterOfferCandidates(ResolveMDNS(sdp))
 }
 
 func filterOfferCandidates(sdp string) string {
