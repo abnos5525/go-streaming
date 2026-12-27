@@ -93,7 +93,7 @@ func gstRTSPSource(in string) []string {
 	if err != nil {
 		return []string{
 			"rtspsrc", "location=" + in,
-			"latency=0", "buffer-mode=none", "protocols=tcp",
+			"latency=150", "buffer-mode=auto", "protocols=tcp",
 			"tcp-timeout=60000000000", "timeout=10000000",
 		}
 	}
@@ -104,14 +104,10 @@ func gstRTSPSource(in string) []string {
 		pw, _ = loc.User.Password()
 		loc.User = nil
 	}
-	lat, buf := "0", "none"
-	if gstDirectWebRTCRelay(in) {
-		lat, buf = "150", "auto"
-	}
 	args := []string{
 		"rtspsrc",
 		"location=" + loc.String(),
-		"latency=" + lat, "buffer-mode=" + buf, "protocols=tcp",
+		"latency=150", "buffer-mode=auto", "protocols=tcp",
 		"tcp-timeout=60000000000", "timeout=10000000",
 		"retry=20",
 	}
@@ -174,21 +170,10 @@ func gstRTPCmd(in string, ports ...int) *exec.Cmd {
 	args = append(args, q...)
 	args = append(args, "!", "rtph264pay", "config-interval=-1", "pt=96")
 	args = append(args, "!", "udpsink", "host=127.0.0.1", "port="+strconv.Itoa(ports[0]), "sync=false", "async=false")
-	for i, port := range ports[1:] {
+	for _, port := range ports[1:] {
 		args = append(args, "t.")
 		args = append(args, q...)
-		if i == 0 && !gstDirectWebRTCRelay(in) {
-			args = append(args,
-				"!", "avdec_h264",
-				"!", "videoscale",
-				"!", "video/x-raw,width=1280,height=720",
-				"!", "openh264enc", "bitrate=2500000", "complexity=low",
-				"!", "h264parse", "config-interval=-1",
-				"!", "rtph264pay", "config-interval=-1", "pt=96",
-			)
-		} else {
-			args = append(args, "!", "rtph264pay", "config-interval=-1", "pt=96")
-		}
+		args = append(args, "!", "rtph264pay", "config-interval=-1", "pt=96")
 		args = append(args, "!", "udpsink", "host=127.0.0.1", "port="+strconv.Itoa(port), "sync=false", "async=false")
 	}
 	return gstCmd(args)

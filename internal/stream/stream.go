@@ -81,7 +81,7 @@ type session struct {
 	llReady              atomic.Bool
 	llNeedIDR            atomic.Bool // set on llCh drop; skip WriteH264 until next IDR
 	spsNAL, ppsNAL       []byte
-	rtcSpsNAL, rtcPpsNAL []byte // WebRTC remux tap (Baseline); LL-HLS keeps spsNAL (Main)
+	rtcSpsNAL, rtcPpsNAL []byte // WebRTC remux tap; source H264 profile is preserved
 	llFU                 []byte
 	llAU                 hls.Acc
 	llCh                 chan []byte

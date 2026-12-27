@@ -19,15 +19,20 @@ func TestGSTRTPCmd(t *testing.T) {
 		t.Fatalf("rtp fallback must stay copy RTP only: %s", s)
 	}
 	rtsp := strings.Join(gstSrc("rtsp://x/1"), " ")
-	for _, want := range []string{"protocols=tcp", "buffer-mode=none", "tcp-timeout="} {
+	for _, want := range []string{"protocols=tcp", "latency=150", "buffer-mode=auto", "tcp-timeout="} {
 		if !strings.Contains(rtsp, want) {
 			t.Fatalf("rtsp ingest missing %q: %s", want, rtsp)
 		}
 	}
-	dual := strings.Join(gstRTPCmd("in", 11111, 22222).Args, " ")
-	for _, want := range []string{"tee", "leaky=downstream", "openh264enc", "videoscale", "width=1280,height=720", "port=22222"} {
+	dual := strings.Join(gstRTPCmd("rtsp://camera/stream", 11111, 22222).Args, " ")
+	for _, want := range []string{"tee", "leaky=downstream", "rtph264pay", "port=22222"} {
 		if !strings.Contains(dual, want) {
 			t.Fatalf("dual ingest missing %q: %s", want, dual)
+		}
+	}
+	for _, unwanted := range []string{"avdec_h264", "videoscale", "openh264enc", "width=1280,height=720"} {
+		if strings.Contains(dual, unwanted) {
+			t.Fatalf("dual ingest must pass through camera H264 without transcoding (%s): %s", unwanted, dual)
 		}
 	}
 	ptz := strings.Join(gstRTPCmd("rtsp://admin:admin@127.0.0.1:8554/stream", 11111, 22222).Args, " ")

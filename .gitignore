@@ -1,5 +1,7 @@
 .env
 hello.exe
+go-streaming.exe
+go-streaming.exe~
 server.log
 server.err
 /hls/

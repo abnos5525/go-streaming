@@ -46,7 +46,7 @@ func (s *session) rtcCapReady() bool {
 	if len(sps) == 0 || len(pps) == 0 {
 		return false
 	}
-	// gst shareRemux: WebRTC RTP is on the openh264 tap — never answer with Main from the LL tap.
+	// RTSP remux needs SPS/PPS from its WebRTC tap before the offer can be answered.
 	if s.proc != nil && s.mc == nil {
 		return len(s.rtcSpsNAL) > 0 && len(s.rtcPpsNAL) > 0
 	}
