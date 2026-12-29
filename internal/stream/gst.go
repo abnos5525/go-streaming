@@ -227,19 +227,32 @@ func gstChildEnv() []string {
 		return os.Environ()
 	}
 	plug := filepath.Join(root, "lib", "gstreamer-1.0")
+	bin := filepath.Join(root, "bin")
 	env := os.Environ()
-	out := make([]string, 0, len(env)+2)
+	out := make([]string, 0, len(env)+3)
 	skip := map[string]bool{"GST_PLUGIN_PATH=": true, "GST_PLUGIN_SYSTEM_PATH=": true}
+	pathValue := ""
 	for _, e := range env {
-		key := e
-		if i := strings.IndexByte(e, '='); i >= 0 {
-			key = e[:i+1]
+		i := strings.IndexByte(e, '=')
+		if i < 0 {
+			out = append(out, e)
+			continue
+		}
+		key := e[:i+1]
+		if strings.EqualFold(key, "PATH=") {
+			pathValue = e[i+1:]
+			continue
 		}
 		if skip[key] {
 			continue
 		}
 		out = append(out, e)
 	}
-	out = append(out, "GST_PLUGIN_PATH="+plug, "GST_PLUGIN_SYSTEM_PATH="+plug)
+	if pathValue == "" {
+		pathValue = bin
+	} else if !strings.Contains(strings.ToLower(pathValue), strings.ToLower(bin)) {
+		pathValue = bin + string(os.PathListSeparator) + pathValue
+	}
+	out = append(out, "PATH="+pathValue, "GST_PLUGIN_PATH="+plug, "GST_PLUGIN_SYSTEM_PATH="+plug)
 	return out
 }

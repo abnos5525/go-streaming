@@ -203,7 +203,9 @@ docker compose -f docker-compose.ptz.yml up -d
 # RTSP rtsp://admin:admin@127.0.0.1:8554/stream — needs GST_ROOT on Windows
 ```
 
-Override with `PTZ_DEMO_RTSP` and `PTZ_ONVIF_URL` in `.env`. Other scenario cameras keep stub PTZ logging only; the docs UI shows joystick + JSON terminal **only** on the ONVIF demo slide.
+For a physical ONVIF camera, set `PTZ_ONVIF_RTSP` to its RTSP stream URL and set `VITE_PTZ_RTSP` in `web/.env` to the same URL so the UI selects it and displays the joystick. If credentials are not embedded in that URL, set `PTZ_ONVIF_USER` and `PTZ_ONVIF_PASS`. The server discovers the ONVIF PTZ service and first media profile with PTZ support from the camera. `PTZ_ONVIF_URL` can override discovery with a direct PTZ SOAP endpoint; `PTZ_ONVIF_PROFILE` can override the selected profile token.
+
+For the local mock, `PTZ_DEMO_RTSP` and `PTZ_ONVIF_URL` can still override its defaults. Other scenario cameras keep stub PTZ logging only; the docs UI shows joystick + JSON terminal **only** on the ONVIF demo slide.
 
 For **تصویر محلی** (`udp://127.0.0.1:5600`), the server starts an internal GStreamer ball feed on Start — no manual `gst-launch` required when `GST_ROOT` is set.
 
