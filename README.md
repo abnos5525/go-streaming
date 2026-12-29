@@ -36,6 +36,10 @@ Starting a stream with type `6` or `7` arms **both** lanes on the same ingest. `
 
 Optional: Docker (see below).
 
+## License
+
+This project is released under the MIT License. See [LICENSE](LICENSE).
+
 ---
 
 ## Quick start (local)
